@@ -162,7 +162,10 @@ function knownOpenAiVoices() {
     return KNOWN_OPENAI_VOICES.slice();
 }
 
-function providerPresets() {
+function providerPresets(backendId) {
+    var adapter = backendId ? TtsAdapters.get(backendId) : null;
+    if (adapter && adapter.id === backendId && adapter.presets)
+        return adapter.presets.slice();
     return [
         {
             name: "OpenRouter",
@@ -192,7 +195,10 @@ function backendChoices() {
     return TtsAdapters.list();
 }
 
-function defaultKnownModels() {
+function defaultKnownModels(backendId) {
+    var adapter = backendId ? TtsAdapters.get(backendId) : null;
+    if (adapter && adapter.id === backendId && typeof adapter.defaultKnownModels === "function")
+        return adapter.defaultKnownModels();
     return [
         "google/gemini-3.8-flash-lite-tts",
         "openai/tts-1",
@@ -330,6 +336,21 @@ function applyStyleHint(cleanedText, styleHint) {
 }
 
 /**
+ * The style hint as a natural-language delivery direction (e.g. "warm and
+ * unhurried"), or "" when applyStyleHint already turns it into markup.
+ * Backends that take spoken directions (Gemini TTS) use this.
+ *
+ * @param {string} styleHint
+ * @returns {string}
+ */
+function naturalStyleDirection(styleHint) {
+    var hint = String(styleHint || "").trim();
+    if (!hint.length)
+        return "";
+    return applyStyleHint("x", hint) === "x" ? hint : "";
+}
+
+/**
  * Full preparation pipeline: cleans text and applies style hint.
  *
  * @param {string} rawText
@@ -352,19 +373,23 @@ function buildStopCommand(backendId) {
     var adapter = TtsAdapters.get(backendId);
     if (adapter && typeof adapter.buildStopCommand === "function")
         return adapter.buildStopCommand();
-    return "pkill -f '/tmp/plasmallm_tts' 2>/dev/null; spd-say -S 2>/dev/null";
+    return "pkill -f '/tmp/plasmallm_tts' 2>/dev/null; spd-say -C 2>/dev/null";
 }
 
 /**
  * Build the adapter command for already-prepared text. Throws on bad config.
  */
-function buildSpeechCommand(adapter, conn, preparedText, apiKey) {
+// styleHint: per-chunk override of conn.styleHint (streamed speech); it
+// becomes styleDirection for backends that take spoken directions.
+function buildSpeechCommand(adapter, conn, preparedText, apiKey, styleHint) {
     return adapter.buildCommand({
         text: preparedText,
         endpoint: conn.endpoint,
         apiKey: apiKey || "",
         model: conn.model,
         voice: conn.voice,
+        styleDirection: naturalStyleDirection(
+            styleHint !== undefined && styleHint !== null ? styleHint : conn.styleHint),
         responseFormat: conn.responseFormat,
         providerName: conn.providerName || "",
         speed: (conn.speedPercent || 100) / 100,
@@ -650,7 +675,7 @@ function createSpeechQueue(opts) {
                 return;
             var cmd;
             try {
-                cmd = buildSpeechCommand(adapter, conn, prepared, opts.apiKey);
+                cmd = buildSpeechCommand(adapter, conn, prepared, opts.apiKey, styleHint);
             } catch (buildErr) {
                 end(buildErr.message || String(buildErr));
                 return;

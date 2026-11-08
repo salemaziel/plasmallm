@@ -47,7 +47,7 @@ function stream(events) {
     let result = null;
     Resp.sendStreaming({
       endpoint: 'https://opencode.ai/zen/go/v1', apiKey: 'k', model: 'm', messages: [],
-      temperature: 50, maxTokens: 300, tools: [], onChunk() {}, onThinkingChunk() {},
+      temperature: 50, maxTokens: 300, tools: ADVERTISED, onChunk() {}, onThinkingChunk() {},
       onComplete: (text, error, toolCalls) => { result = { text, error, toolCalls }; },
     });
     const xhr = instances[0];
@@ -60,6 +60,10 @@ function stream(events) {
     res(result);
   });
 }
+
+// The adapters drop any call whose name this request did not advertise
+// (upstream #182). Advertise the names the captured traces use.
+const ADVERTISED = [{"type": "function", "function": {"name": "read_file"}}, {"type": "function", "function": {"name": "list_dir"}}];
 
 let pass = 0, fail = 0;
 function eq(label, got, want) {

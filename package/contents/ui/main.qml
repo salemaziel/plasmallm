@@ -335,6 +335,13 @@ PlasmoidItem {
         id: historyFilesModel
     }
 
+    // Day groups and relative times in chat history depend on today's date,
+    // so relabel at each local midnight (the applet can run for days).
+    Timer {
+        id: historyMidnightTimer
+        onTriggered: refreshHistoryGroups()
+    }
+
     property int _turnCounter: 0
     property int _msgCounter: 0
 
@@ -391,6 +398,10 @@ PlasmoidItem {
         lastCompactedTimestamp: ""
     })
     property bool isCompacting: false
+    // Short model-written summary of the current chat, shown as its title in
+    // chat history and saved in the jsonl meta line.
+    property string chatTitle: ""
+    property bool isSummarizingChat: false
     property bool walletAvailable: false
     property int _walletRetryAttempt: 0
     property bool _walletLoadHydrate: false
@@ -683,6 +694,7 @@ PlasmoidItem {
      * Stop any active speech playback immediately.
      */
     function stopSpeech() {
+        var wasSpeaking = isSpeaking;
         ++_ttsGen;
         if (_streamSpeech)
             releaseStreamSpeechText(_streamSpeech);
@@ -691,6 +703,10 @@ PlasmoidItem {
         isSpeaking = false;
         speakingMessageIndex = -1;
         ttsStatusText = "";
+        // Called on every send/clear/cancel; don't run (and socket-activate) the
+        // TTS backend when TTS isn't in use.
+        if (!ttsAvailable && !wasSpeaking)
+            return;
         var stopCmd = Tts.buildStopCommand(Plasmoid.configuration.ttsBackend);
         if (stopCmd && stopCmd.length) {
             ttsExec.connectSource(stopCmd);
@@ -1186,6 +1202,90 @@ PlasmoidItem {
         if (shouldTrigger) {
             forceCompaction(false);
         }
+    }
+
+    /**
+     * Background chat summary used as the chat's title in history. Runs on
+     * the configured summary profile (like compaction) and only when chats
+     * are saved as jsonl, since the title lives in the jsonl meta line.
+     */
+    function summarizeChatIfNeeded() {
+        if (isSummarizingChat || !Plasmoid.configuration.saveChatHistory
+                || Plasmoid.configuration.chatSaveFormat !== "jsonl")
+            return;
+
+        var userTexts = [];
+        for (var i = 0; i < displayMessages.count; i++) {
+            var d = displayMessages.get(i);
+            if (d.role === "user") userTexts.push(d.content || "");
+        }
+        if (!Utils.shouldSummarizeChat(Plasmoid.configuration.chatSummaryMode || "off",
+                userTexts.length, Plasmoid.configuration.chatSummaryInterval, root.chatTitle.length > 0))
+            return;
+        // Attachment-only messages leave nothing to summarize.
+        if (userTexts.join("").trim().length === 0)
+            return;
+
+        var prompt = Utils.buildChatSummaryPrompt(userTexts);
+        var sessionId = root.chatSessionId;
+        isSummarizingChat = true;
+
+        loadProfileConnection(Plasmoid.configuration.chatSummaryProfileId || "active", function(conn) {
+            var apiType = conn ? Api.resolvedApiType(conn.apiType, conn.geminiApiVariant,
+                                                     conn.geminiAuthMethod, conn.geminiVertexAuthType) : "";
+            // Decisions profiles cannot produce free text.
+            if (!conn || !conn.endpoint || !conn.model
+                    || Api.getCapabilities(apiType).chatMode === "decisions") {
+                isSummarizingChat = false;
+                return;
+            }
+
+            try {
+                Api.sendStreaming(apiType, {
+                    endpoint: conn.endpoint,
+                    apiKey: conn.apiKey,
+                    sessionId: sessionId,
+                    model: conn.model,
+                    messages: [
+                        { role: "system", content: Utils.CHAT_SUMMARY_INSTRUCTION },
+                        { role: "user", content: prompt }
+                    ],
+                    temperature: 0.2,
+                    maxTokens: 512,
+                    geminiApiVariant: Api.clampGeminiApiVariant(conn.geminiApiVariant,
+                                                                conn.geminiAuthMethod, conn.geminiVertexAuthType),
+                    geminiAuthMethod: conn.geminiAuthMethod,
+                    geminiProjectId: conn.geminiProjectId,
+                    geminiLocation: conn.geminiLocation,
+                    geminiVertexAuthType: conn.geminiVertexAuthType,
+                    usesResponsesAPI: conn.usesResponsesAPI,
+                    providerName: conn.providerName,
+                    attribution: Plasmoid.configuration.openrouterAttribution,
+                    onChunk: function(chunk) {},
+                    onThinkingChunk: function(chunk) {},
+                    onComplete: function(fullText, error) {
+                        isSummarizingChat = false;
+                        if (error) {
+                            console.warn("PlasmaLLM: Chat summary error:", error);
+                            return;
+                        }
+                        // The chat was cleared or another one loaded meanwhile.
+                        if (root.chatSessionId !== sessionId)
+                            return;
+                        var title = Utils.cleanChatSummary(fullText);
+                        if (!title)
+                            return;
+                        root.chatTitle = title;
+                        // Before the first save there is no file yet; that save includes the title.
+                        if (currentChatFile !== "")
+                            saveChat();
+                    }
+                });
+            } catch (e) {
+                isSummarizingChat = false;
+                console.warn("PlasmaLLM: Chat summary invocation error:", e.toString());
+            }
+        });
     }
 
     function setVoiceLatched(latched) {
@@ -1839,7 +1939,7 @@ PlasmoidItem {
     property var pendingSkillScanCommands: ({})
     property int lastSkillsScanMs: 0
 
-    // Persistent memory: short phrases saved via the edit_memory tool (or the
+    // Persistent memory: short phrases saved via the plm_edit_memory tool (or the
     // settings editor) that are injected into every system prompt rebuild.
     // Backing store is the "memoryPhrases" KConfig key (JSON array string);
     // see memory.js for parsing, matching, and rendering rules.
@@ -1903,7 +2003,7 @@ PlasmoidItem {
     function isCommandRunning(rawCmd, sourceId) {
         for (var k in activeToolCalls) {
             var info = activeToolCalls[k];
-            if (info.name === "run_command" && info.args && info.args._rawCommand === rawCmd) {
+            if (info.name === "plm_run_command" && info.args && info.args._rawCommand === rawCmd) {
                 return true;
             }
         }
@@ -2044,7 +2144,8 @@ PlasmoidItem {
                             var parts = lines[i].split("\t");
                             var filePath = parts[0];
                             var mtime = parseInt(parts[1]) || 0;
-                            var preview = parts[2] || "";
+                            var preview = Utils.cleanHistoryPreview(parts[2]);
+                            var title = Utils.cleanHistoryPreview(parts[3]);
                             
                             var name = filePath.split("/").pop();
                             var dtStr = name;
@@ -2057,10 +2158,14 @@ PlasmoidItem {
                                 name: name, 
                                 dateTime: dtStr, 
                                 mtime: mtime,
-                                preview: preview
+                                preview: preview,
+                                title: title,
+                                group: "",
+                                when: ""
                             });
                         }
                     }
+                    refreshHistoryGroups();
                 }
                 disconnectSource(source);
             } else if (pendingHistoryLoads[source] !== undefined) {
@@ -2389,6 +2494,7 @@ PlasmoidItem {
             sessionMultiplexer: root.sessionChipText(),
             localizeSystemPrompt: Plasmoid.configuration.localizeSystemPrompt,
             toolsConfig: getToolsConfig(),
+            serverAgentEndpoint: Api.isServerAgentEndpoint(root.effectiveApiType, Plasmoid.configuration.apiEndpoint, Plasmoid.configuration.providerName),
             ttsEnabled: root.ttsAvailable,
             ttsAutoRead: !!Plasmoid.configuration.ttsAutoRead,
             ttsAutoReadOnlyVoicePrompted: !!Plasmoid.configuration.ttsAutoReadOnlyVoicePrompted,
@@ -2581,6 +2687,7 @@ PlasmoidItem {
             lastCompactedTimestamp: ""
         };
         root.isCompacting = false;
+        root.chatTitle = "";
         if (systemPromptReady) {
             var prompt = Api.buildSystemPrompt(sysInfo, Plasmoid.configuration.systemPrompt, getSystemPromptOptions({ autoMode: false }));
             chatMessages.append({ msgId: "msg_sys_0", turnId: "turn_0", role: "system", content: prompt });
@@ -2641,11 +2748,14 @@ PlasmoidItem {
         // Meta line
         lines.push(JSON.stringify({
             _type: "meta",
-            version: 2,
+            // v1 = unversioned legacy, v2 = display-message records,
+            // v3 = tool names stored in the plm_ wire namespace.
+            version: 3,
             created: new Date().toISOString(),
             provider: Plasmoid.configuration.providerName || "",
             model: Plasmoid.configuration.modelName || "",
-            sessionId: root.chatSessionId
+            sessionId: root.chatSessionId,
+            title: root.chatTitle
         }));
 
         // Compaction state
@@ -2752,7 +2862,8 @@ PlasmoidItem {
         var chatsDir = dataHome + "/plasmallm/chats";
         
         // Pure shell command to list top 10 chats with mtime and a basic preview from the first user message.
-        // Format: filePath <TAB> mtime <TAB> previewText
+        // Format: filePath <TAB> mtime <TAB> previewText <TAB> title (both still JSON-escaped;
+        // see Utils.cleanHistoryPreview). The title lives in the meta line, which comes first.
         //
         // A literal tab, never $'\t'. The DataSource runs every command through
         // /bin/sh, which is dash on Debian and Ubuntu, and dash has no ANSI-C
@@ -2767,8 +2878,9 @@ PlasmoidItem {
                   "for f in \"" + chatsDir + "/\"*.jsonl; do " +
                   "  [ -e \"$f\" ] || continue; " +
                   "  mtime=$(stat -c %Y \"$f\"); " +
-                  "  preview=$(grep -m 1 '\"role\":\"user\"' \"$f\" | sed -E 's/.*\"content\":\"([^\"]*)\".*/\\1/' | head -c 100); " +
-                  "  printf \"%s\\t%s\\t%s\\n\" \"$f\" \"$mtime\" \"$preview\"; " +
+                  "  preview=$(grep -m 1 '\"role\":\"user\"' \"$f\" | sed -E 's/.*\"content\":\"(([^\"\\\\]|\\\\.)*)\".*/\\1/' | head -c 100); " +
+                  "  title=$(head -n 1 \"$f\" | sed -nE 's/.*\"title\":\"(([^\"\\\\]|\\\\.)*)\".*/\\1/p' | head -c 100); " +
+                  "  printf \"%s\\t%s\\t%s\\t%s\\n\" \"$f\" \"$mtime\" \"$preview\" \"$title\"; " +
                   "done | sort -t'" + TAB + "' -k2,2rn | head -n 10";
         
         lastHistoryFetchSource = cmd;
@@ -2780,10 +2892,16 @@ PlasmoidItem {
         if (!Plasmoid.configuration.saveChatHistory) return;
         var dataHome = sysInfo.xdgDataHome || "${XDG_DATA_HOME:-$HOME/.local/share}";
         var filePath = dataHome + "/plasmallm/chats/" + fileName;
+        var now = new Date();
+        var dtStr = now.toLocaleString(Qt.locale(), Locale.ShortFormat);
+        var mtime = Math.floor(now.getTime() / 1000);
         var found = false;
         for (var i = 0; i < historyFilesModel.count; i++) {
             if (historyFilesModel.get(i).name === fileName) {
                 if (i !== 0) historyFilesModel.move(i, 0, 1);
+                historyFilesModel.setProperty(0, "dateTime", dtStr);
+                historyFilesModel.setProperty(0, "mtime", mtime);
+                historyFilesModel.setProperty(0, "title", root.chatTitle);
                 found = true;
                 break;
             }
@@ -2792,19 +2910,72 @@ PlasmoidItem {
             var preview = "";
             for (var j = 0; j < displayMessages.count; j++) {
                 if (displayMessages.get(j).role === "user") {
-                    preview = displayMessages.get(j).content.substring(0, 100);
+                    preview = displayMessages.get(j).content.substring(0, 100).replace(/\s+/g, " ").trim();
                     break;
                 }
             }
-            var d = new Date();
             historyFilesModel.insert(0, {
                 file: filePath,
                 name: fileName,
-                dateTime: d.toLocaleString(Qt.locale(), Locale.ShortFormat),
-                preview: preview
+                dateTime: dtStr,
+                mtime: mtime,
+                preview: preview,
+                title: root.chatTitle,
+                group: "",
+                when: ""
             });
             if (historyFilesModel.count > 10) {
                 historyFilesModel.remove(10, historyFilesModel.count - 10);
+            }
+        }
+        refreshHistoryGroups();
+    }
+
+    /**
+     * Sets each history row's day group (section in the sidebar) and short
+     * relative time: the time for today and yesterday, the weekday for the
+     * previous week, the date before that.
+     */
+    function refreshHistoryGroups() {
+        var now = new Date();
+        for (var i = 0; i < historyFilesModel.count; i++) {
+            var mtime = historyFilesModel.get(i).mtime || 0;
+            var group = Utils.historyDayGroup(mtime, now);
+            var when = "";
+            if (mtime > 0) {
+                var d = new Date(mtime * 1000);
+                if (group === "today" || group === "yesterday")
+                    when = d.toLocaleTimeString(Qt.locale(), Locale.ShortFormat);
+                else if (group === "week")
+                    when = d.toLocaleDateString(Qt.locale(), "dddd");
+                else
+                    when = d.toLocaleDateString(Qt.locale(), Locale.ShortFormat);
+            }
+            historyFilesModel.setProperty(i, "group", group);
+            historyFilesModel.setProperty(i, "when", when);
+        }
+        var nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+        historyMidnightTimer.interval = nextMidnight.getTime() - now.getTime() + 1000;
+        historyMidnightTimer.restart();
+    }
+
+    /**
+     * History files written before the plm_ tool namespace stored bare tool
+     * names. Rewrite them into the wire namespace on load so a resumed chat
+     * re-posts names the model actually has available, and so icons/skill
+     * chips keep matching historical messages. Idempotent.
+     */
+    function migrateToolNamesToWire() {
+        for (var i = 0; i < chatMessages.count; i++) {
+            var json = chatMessages.get(i).tool_calls_json;
+            if (!json || json.length === 0) continue;
+            var normalized = ToolManager.normalizeToolCallsJson(json);
+            if (normalized !== json) chatMessages.setProperty(i, "tool_calls_json", normalized);
+        }
+        for (var j = 0; j < displayMessages.count; j++) {
+            var name = displayMessages.get(j).toolName;
+            if (name && name.indexOf("plm_") !== 0) {
+                displayMessages.setProperty(j, "toolName", ToolManager.wireToolName(name));
             }
         }
     }
@@ -2821,6 +2992,7 @@ PlasmoidItem {
             try { meta = JSON.parse(lines[0]); } catch(e) {}
         }
         var version = (meta && meta.version) ? meta.version : 1;
+        root.chatTitle = (meta && typeof meta.title === "string") ? meta.title : "";
 
         // Resume the saved conversation's session identity (x-opencode-session).
         // Legacy v1 files (and txt saves) keep the fresh id clearChat() minted.
@@ -2831,6 +3003,7 @@ PlasmoidItem {
 
         if (version === 1) {
             LegacyChatLoader.loadV1(lines, chatMessages, displayMessages, fileReader, pendingFileReads, root.appendDisplayMessage);
+            migrateToolNamesToWire();
             return;
         }
 
@@ -2932,6 +3105,9 @@ PlasmoidItem {
         Usage.loadModelsDev(function(data) {
             if (data) root.repriceStoredUsage();
         });
+
+        // v2 files stored bare tool names; v3 stores the plm_ wire namespace.
+        if (version < 3) migrateToolNamesToWire();
     }
 
     function loadChatJsonl(filePath) {
@@ -3374,7 +3550,7 @@ PlasmoidItem {
             root.resolvePendingToolCall(false, "", false);
             return true;
         }
-        if (lower === "/clear") {
+        if (lower === "/clear" || lower === "/new") {
             clearChat();
             return true;
         }
@@ -3395,8 +3571,8 @@ PlasmoidItem {
             return true;
         }
         if (lower === "/auto") {
-            sessionAutoMode = !sessionAutoMode;
-            var msg = sessionAutoMode 
+            sessionFullAutoMode = !sessionFullAutoMode;
+            var msg = sessionFullAutoMode
                 ? i18n("Skip approvals mode enabled for this session. All enabled tools will run automatically, bypassing 'Ask before running' settings.") 
                 : i18n("Skip approvals mode disabled. Tools will revert to your configured 'Ask before running' settings.");
             root.appendDisplayMessage("assistant", msg, { shared: false });
@@ -3526,8 +3702,8 @@ PlasmoidItem {
                     populateInputRequested(foundTask.prompt);
                     return false;
                 }
-                if (foundTask.auto && !sessionAutoMode) {
-                    sessionAutoMode = true;
+                if (foundTask.auto && !sessionFullAutoMode) {
+                    sessionFullAutoMode = true;
                     taskAutoMode = true;
                     if (systemPromptReady) {
                         var autoPrompt = Api.buildSystemPrompt(sysInfo, Plasmoid.configuration.systemPrompt, getSystemPromptOptions());
@@ -3590,6 +3766,7 @@ PlasmoidItem {
                 attachmentsStr: displayPaths.filter(function(p) { return !!p; }).join("\n"),
                 fromVoice: fromVoice
             });
+            summarizeChatIfNeeded();
 
             autoShareSuppressed = false;
             toolCallDepth = 0;
@@ -3871,13 +4048,14 @@ PlasmoidItem {
 
         // If context compaction is active, inject the compact summary
         var startChatIdx = 1;
+        var advertiseTools = !Api.isServerAgentEndpoint(root.effectiveApiType, Plasmoid.configuration.apiEndpoint, Plasmoid.configuration.providerName);
         if (Plasmoid.configuration.compactionEnabled && root.activeCompaction && root.activeCompaction.summary && root.activeCompaction.summary.length > 0) {
             messages.push({
                 role: "system",
                 content: "## Compacted Conversation History\n" +
                          "Earlier turns in this conversation have been compacted into this summary:\n\n" +
                          root.activeCompaction.summary +
-                         "\n\n---\n*Context Restoration: If you need the exact verbatim content or tool outputs from any cited message range above (e.g. `[1 to 4]`), call the `restore_context` tool. If you need the complete contents of an attached file, call the `recall_attachment` tool.*"
+                         (advertiseTools ? "\n\n---\n*Context Restoration: If you need the exact verbatim content or tool outputs from any cited message range above (e.g. `[1 to 4]`), call the `plm_restore_context` tool. If you need the complete contents of an attached file, call the `plm_recall_attachment` tool.*" : "")
             });
 
             if (root.activeCompaction.compactedUpToMsgId) {
@@ -3981,6 +4159,7 @@ PlasmoidItem {
             providerName: Plasmoid.configuration.providerName,
             nativeGoogleSearchEnabled: Plasmoid.configuration.enableNativeGoogleSearch,
             nativeCodeExecutionEnabled: Plasmoid.configuration.enableNativeCodeExecution,
+            apiKey: root.apiKey,
             toolsConfig: getToolsConfig()
         });
 
@@ -3996,6 +4175,7 @@ PlasmoidItem {
                 temperature: Plasmoid.configuration.temperature,
                 maxTokens: Plasmoid.configuration.maxTokens,
                 reasoningEffort: Plasmoid.configuration.reasoningEffort,
+                reasoningModelOptions: Plasmoid.configuration.reasoningModelOptions,
                 thinkingBudget: Plasmoid.configuration.thinkingBudget,
                 showThoughts: Plasmoid.configuration.showThoughts,
                 usesResponsesAPI: Plasmoid.configuration.usesResponsesAPI,
@@ -4221,7 +4401,6 @@ PlasmoidItem {
                     }
 
                     if (taskAutoMode) {
-                        sessionAutoMode = false;
                         sessionFullAutoMode = false;
                         taskAutoMode = false;
                     }
@@ -4412,7 +4591,7 @@ PlasmoidItem {
             return;
         closeToolApprovalNotification("");
         var args = call.args || {};
-        var lines = [i18n("Tool: %1", call.name)];
+        var lines = [i18n("Tool: %1", ToolManager.bareToolName(call.name))];
         for (var key in args) {
             if (key === "justification") continue;
             var value = args[key];
@@ -4525,7 +4704,7 @@ PlasmoidItem {
     function shouldValidateToolCall(call, toolsConfig) {
         if (!Plasmoid.configuration.commandValidatorEnabled)
             return false;
-        if (!call || call.name !== "run_command")
+        if (!call || call.name !== "plm_run_command")
             return false;
         return !!(call.args && String(call.args.command || "").length > 0);
     }
@@ -4580,7 +4759,7 @@ PlasmoidItem {
     }
 
     /**
-     * Starts validating a run_command call against its justification. Shows
+     * Starts validating a plm_run_command call against its justification. Shows
      * the approval card in a "running" state so the user sees the pause;
      * auto-run commands are only executed once the verdict passes.
      */
@@ -4788,7 +4967,7 @@ PlasmoidItem {
         var metadata = ToolManager.getToolMetadata(name, toolsConfig);
         var scheme = metadata && metadata.outputScheme ? metadata.outputScheme : "";
         if (!tool.uiHidden && (tool.sideEffect || !isAuto)) {
-             displayIndex = root.appendDisplayMessage("tool_running", i18n("Executing %1…", name), {
+             displayIndex = root.appendDisplayMessage("tool_running", i18n("Executing %1…", ToolManager.bareToolName(name)), {
                 turnId: turnId || "",
                 toolName: name,
                 toolArgs: JSON.stringify(args),
@@ -4931,7 +5110,8 @@ PlasmoidItem {
         }
         header += "]";
 
-        if (name.indexOf("Desktop") === 0 && name !== "DesktopGetState" && name !== "DesktopResetContext") {
+        var bareName = ToolManager.bareToolName(name);
+        if (bareName.indexOf("Desktop") === 0 && bareName !== "DesktopGetState" && bareName !== "DesktopResetContext") {
             var contextSummary = "\n\n---\n[Desktop Driver State Monitor]\n";
             var activeContext = DriverManager.getActiveContext();
             var wins = DriverManager.getOpenWindows();
@@ -4976,7 +5156,7 @@ PlasmoidItem {
         // characters into the transcript window is pure noise.
         var displayContent = result;
         var displayStdout = stdout || "";
-        if (name === "skill" && exitCode === 0) {
+        if (name === "plm_skill" && exitCode === 0) {
             displayStdout = i18n("Loaded '%1' skill — its full instructions were added to this conversation's context.", args.name || "");
             displayContent = "[" + name + "] " + displayStdout;
         }
@@ -5050,13 +5230,13 @@ PlasmoidItem {
         // full into every system prompt rebuild, so context compaction and
         // message capping can never drop it mid-session. Rebuild the prompt
         // immediately so the follow-up request already carries the body.
-        if (name === "skill" && exitCode === 0 && args.name && root.activeSkills.indexOf(args.name) === -1) {
+        if (name === "plm_skill" && exitCode === 0 && args.name && root.activeSkills.indexOf(args.name) === -1) {
             root.activeSkills.push(args.name);
             initSystemPrompt();
         }
 
         // Auto-refresh skills when a file is written into any skills root
-        if (name === "write_file" && exitCode === 0 && args.path) {
+        if (name === "plm_write_file" && exitCode === 0 && args.path) {
             var homePaths = {
                 home: sysInfo.userHome || "$HOME",
                 homeEnv: sysInfo.homeEnv || ""
@@ -5113,9 +5293,9 @@ PlasmoidItem {
                 "term=${TERMINAL:-$(kreadconfig6 --file kdeglobals --group General --key TerminalApplication 2>/dev/null)}; " +
                 "term=${term:-konsole}; ";
             if (be === "tmux") {
-                attachCmd = termScript + "\"$term\" -e tmux new-session -A -s '" + sess + "'";
+                attachCmd = termScript + "\"$term\" -e tmux new-session -A -s \"" + sess + "\"";
             } else {
-                attachCmd = termScript + "\"$term\" -e screen -xRR '" + sess + "'";
+                attachCmd = termScript + "\"$term\" -e screen -xRR \"" + sess + "\"";
             }
             var termCmdEnabled = "bash -c '" + attachCmd + "'";
             terminalCommands.push(termCmdEnabled);
@@ -5164,14 +5344,14 @@ PlasmoidItem {
     function stopCommandByText(rawCmd, sourceId) {
         for (var k in activeToolCalls) {
             var info = activeToolCalls[k];
-            if (info.name === "run_command" && info.args && info.args._rawCommand === rawCmd) {
+            if (info.name === "plm_run_command" && info.args && info.args._rawCommand === rawCmd) {
                 var marker = info.args._marker;
                 if (!marker) continue;
                 var be = Plasmoid.configuration.sessionMultiplexer === "screen" ? "screen" : "tmux";
                 var sess = (Plasmoid.configuration.sessionName || "").replace(/[^A-Za-z0-9_-]/g, "") || "plasmallm";
                 var stopCmd = "";
                 if (be === "tmux") {
-                    stopCmd = "tmux send-keys -t '" + sess + "':0 C-c \"printf '\\n__PLM_DONE_" + marker + "_130\\n'\" ENTER";
+                    stopCmd = "tmux send-keys -t '" + sess + ":' C-c \"printf '\\n__PLM_DONE_" + marker + "_130\\n'\" ENTER";
                 } else {
                     stopCmd = "screen -S '" + sess + "' -p 0 -X eval \"stuff \\003\" \"stuff \\\"printf '\\\\n__PLM_DONE_" + marker + "_130\\\\n'\\\\015\\\"\"";
                 }

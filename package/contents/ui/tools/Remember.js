@@ -7,7 +7,7 @@
 
 .import "../memoryStore.js" as MemoryStore
 
-var name = "remember";
+var name = "plm_remember";
 var description = "Save a durable fact about the user, their system, or their preferences so it is available in future conversations. Use it for things that stay true (names, hardware, workflows, standing preferences), not for details that only matter in this chat. One fact per call, written as a short self-contained statement.";
 var parameters = {
     type: "object",
@@ -19,15 +19,15 @@ var parameters = {
         tags: {
             type: "array",
             items: { type: "string" },
-            description: "Optional. One to five short topic words, e.g. ['hardware','printer']. Tags make the fact easier to find later with the recall tool and are listed in your system prompt as an index of what is stored."
+            description: "Optional. One to five short topic words, e.g. ['hardware','printer']. Tags make the fact easier to find later with the plm_recall tool and are listed in your system prompt as an index of what is stored."
         },
         pin: {
             type: "boolean",
-            description: "Optional. True keeps this fact in your system prompt permanently instead of leaving it to be searched with recall. The pinned budget is small, so reserve it for facts relevant to almost every conversation (who the user is, their main machine, standing preferences). Omit for anything narrower."
+            description: "Optional. True keeps this fact in your system prompt permanently instead of leaving it to be searched with plm_recall. The pinned budget is small, so reserve it for facts relevant to almost every conversation (who the user is, their main machine, standing preferences). Omit for anything narrower."
         },
         replaces: {
             type: "string",
-            description: "Optional. The id (for example m_k3f9x2ab) or a distinctive phrase from an existing memory that this text corrects. Use it whenever a saved fact has changed rather than calling forget and then remember — replacing keeps the entry's id, its pinned state and how often it has been useful. The phrase must match only one memory."
+            description: "Optional. The id (for example m_k3f9x2ab) or a distinctive phrase from an existing memory that this text corrects. Use it whenever a saved fact has changed rather than calling plm_forget and then plm_remember — replacing keeps the entry's id, its pinned state and how often it has been useful. The phrase must match only one memory."
         },
         justification: {
             type: "string",
@@ -68,7 +68,7 @@ function execute(args, context) {
         if (upd.reason === "ambiguous") {
             context.onDone("",
                 "'" + args.replaces + "' matches " + upd.matches.length
-                + " saved memories. Call remember again with one of these ids in replaces:\n"
+                + " saved memories. Call plm_remember again with one of these ids in replaces:\n"
                 + MemoryStore.formatCandidates(upd.matches), 1);
             return;
         }
@@ -85,7 +85,7 @@ function execute(args, context) {
             return;
         }
         if (upd.reason === "not_found") {
-            context.onDone("", "No memory matched '" + args.replaces + "'. Call recall to find its id, or omit replaces to save this as a new fact.", 1);
+            context.onDone("", "No memory matched '" + args.replaces + "'. Call plm_recall to find its id, or omit replaces to save this as a new fact.", 1);
             return;
         }
         context.onDone("", "Nothing to remember: the text was empty.", 1);
@@ -110,7 +110,7 @@ function execute(args, context) {
     // this fact automatically next time or has to call recall to find it.
     var where = result.pinned
         ? "Remembered [" + result.id + "] and pinned to your system prompt: "
-        : "Remembered [" + result.id + "] in the searchable archive (find it later with recall): ";
+        : "Remembered [" + result.id + "] in the searchable archive (find it later with plm_recall): ";
     var note = "";
     if (result.reason === "pin_budget") {
         note = "\nThe pinned set is full, so this was archived instead. Ask the user to unpin something in Memory settings if it truly belongs in every conversation.";

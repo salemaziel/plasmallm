@@ -40,8 +40,15 @@ all: package
 test:
 	node tests/wallet_core.mjs
 	node tests/gemini_thinking.mjs
+	node tests/agent_platform.mjs
+	node tests/gemini_adapter.mjs
+	node tests/openai_responses_adapter.mjs
+	node tests/openai_chat_adapter.mjs
+	node tests/tool_names.mjs
+	node tests/server_agent_capability.mjs
 	node tests/skills.mjs
 	node tests/command_validation.mjs
+	node tests/latex_masking.mjs
 	node tests/decisions_adapter.mjs
 	node tests/memory.mjs
 	node tests/path_sandbox.mjs
@@ -63,6 +70,7 @@ test:
 	node tests/stt_upload.mjs
 	node tests/voice_profiles.mjs
 	node tests/pragma_i18n.mjs
+	node tests/gemini_tts.mjs
 
 # Translations
 translations: check-translations $(MO_FILES)

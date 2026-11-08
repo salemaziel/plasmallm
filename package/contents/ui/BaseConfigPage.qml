@@ -155,6 +155,8 @@ SimpleKCM {
     property int cfg_maxTokensDefault
     property string cfg_reasoningEffort
     property string cfg_reasoningEffortDefault
+    property bool cfg_reasoningModelOptions
+    property bool cfg_reasoningModelOptionsDefault
     property int cfg_thinkingBudget
     property int cfg_thinkingBudgetDefault
     property bool cfg_showThoughts
@@ -467,6 +469,16 @@ SimpleKCM {
     property bool cfg_showIconAutoDefault
     property bool cfg_showIconHistory
     property bool cfg_showIconHistoryDefault
+    property string cfg_chatSummaryMode
+    property string cfg_chatSummaryModeDefault
+    property int cfg_chatSummaryInterval
+    property int cfg_chatSummaryIntervalDefault
+    property string cfg_chatSummaryProfileId
+    property string cfg_chatSummaryProfileIdDefault
+    property string cfg_chatHistoryLayout
+    property string cfg_chatHistoryLayoutDefault
+    property bool cfg_historySidebarCollapsed
+    property bool cfg_historySidebarCollapsedDefault
     property bool cfg_showIconCopy
     property bool cfg_showIconCopyDefault
     property bool cfg_showIconCompacted

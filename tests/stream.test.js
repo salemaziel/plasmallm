@@ -45,7 +45,7 @@ function stream(chunks, { truncate = false } = {}) {
     let result = null;
     Chat.sendStreaming({
       endpoint: 'https://x/v1', apiKey: 'k', model: 'm', messages: [], temperature: 50, maxTokens: 100,
-      tools: [], onChunk() {}, onThinkingChunk() {},
+      tools: ADVERTISED, onChunk() {}, onThinkingChunk() {},
       onComplete: (text, error, toolCalls) => { result = { text, error, toolCalls }; },
     });
     const xhr = instances[0];
@@ -69,6 +69,10 @@ const tc = (index, id, name, args) => {
   callObj.function = fn;
   return { choices: [{ delta: { tool_calls: [callObj] } }] };
 };
+
+// The adapters drop any call whose name this request did not advertise
+// (upstream #182). Advertise the names the captured traces use.
+const ADVERTISED = [{"type": "function", "function": {"name": "read_file"}}, {"type": "function", "function": {"name": "list_dir"}}, {"type": "function", "function": {"name": "notify"}}, {"type": "function", "function": {"name": "get_clipboard"}}];
 
 let pass = 0, fail = 0;
 function eq(label, got, want) {

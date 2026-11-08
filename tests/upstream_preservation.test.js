@@ -40,13 +40,17 @@ const memories = [{ text: 'Keep my customization' }];
 let failBuild = true;
 const warnings = [];
 const context = {
-    Api: { buildSystemPrompt(info, template, opts) {
+    Api: {
+    // Upstream 3.3.0 (#182): getSystemPromptOptions asks whether the endpoint
+    // runs its own tool loop.
+    isServerAgentEndpoint() { return false; },
+    buildSystemPrompt(info, template, opts) {
         if (failBuild) throw new Error('prompt unavailable');
         check(opts.memories === memories);
         return 'Prompt with customization';
     } },
     Plasmoid: { configuration: { memoryEnabled: true } },
-    root: { memories, isAutoMode: false, ttsAvailable: false,
+    root: { memories, isAutoMode: false, ttsAvailable: false, effectiveApiType: 'openai',
         sessionChipText() { return ''; }, effectiveTtsStyleHint() { return ''; } },
     sysInfo: {}, i18n() {}, getToolsConfig() { return {}; },
     systemPromptReady: false,

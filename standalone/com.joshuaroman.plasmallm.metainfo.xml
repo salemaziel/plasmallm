@@ -23,4 +23,15 @@
   <url type="homepage">https://github.com/salemaziel/plasmallm</url>
   <url type="bugtracker">https://github.com/salemaziel/plasmallm/issues</url>
   <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="3.3.1" date="2026-11-08">
+      <description>
+        <p>
+          Merges upstream PlasmaLLM 3.3.0 (chat history sidebar, Summarize Chat,
+          Gemini text-to-speech, plm_ tool namespace) into the maintained fork,
+          keeping long-term memory, OpenCode, voice profiles and local speech.
+        </p>
+      </description>
+    </release>
+  </releases>
 </component>

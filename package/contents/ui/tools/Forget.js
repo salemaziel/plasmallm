@@ -7,7 +7,7 @@
 
 .import "../memoryStore.js" as MemoryStore
 
-var name = "forget";
+var name = "plm_forget";
 var description = "Delete a saved memory, by the id shown in the Memory section of your system prompt or by a distinctive phrase from its text. Use it when a remembered fact is wrong, has been superseded, or the user asks you to forget something.";
 var parameters = {
     type: "object",
@@ -45,7 +45,7 @@ function execute(args, context) {
     if (result.reason === "ambiguous") {
         context.onDone("",
             "'" + args.target + "' matches " + result.matches.length
-            + " saved memories. Call forget again with one of these ids:\n"
+            + " saved memories. Call plm_forget again with one of these ids:\n"
             + MemoryStore.formatCandidates(result.matches), 1);
         return;
     }

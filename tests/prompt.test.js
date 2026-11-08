@@ -23,7 +23,13 @@ const p = Api.buildSystemPrompt(SYS, '', { memories: mem, toolsConfig: toolsOn }
 eq('pinned facts are in the prompt', p.indexOf('durable fact number 0') !== -1, true);
 eq('exactly MAX_PINNED of them', (p.match(/durable fact number/g) || []).length, MS.MAX_PINNED);
 eq('the archive is counted', p.indexOf('7 further saved facts') !== -1, true);
-eq('and recall is named', p.indexOf('Call recall') !== -1, true);
+eq('and recall is named by its plm_ wire name', p.indexOf('Call plm_recall') !== -1, true);
+
+console.log('\nserver-agent endpoint -> no memory tools are advertised, so none are named');
+const pAgent = Api.buildSystemPrompt(SYS, '', { memories: mem, toolsConfig: toolsOn, serverAgentEndpoint: true });
+eq('pinned facts still shown', pAgent.indexOf('durable fact number 0') !== -1, true);
+eq('no archive line', pAgent.indexOf('further saved facts'), -1);
+eq('no plm_ tool named anywhere', pAgent.indexOf('plm_'), -1);
 
 console.log('\nmemory off -> recall is gated out, so the archive line must not lie');
 const pOff = Api.buildSystemPrompt(SYS, '', { memories: mem, toolsConfig: toolsOff });

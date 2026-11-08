@@ -5,7 +5,7 @@
 
 .pragma library
 
-var name = "recall";
+var name = "plm_recall";
 var displayName = "Recall Memory";
 var description = "Search long-term memory for saved facts that are not in your system prompt. The Memory section lists only the pinned facts; everything else is archived and found through this tool. Call it whenever the user refers to a person, machine, project, or preference you do not already have in context. Use a few distinctive keywords rather than a full sentence.";
 var parameters = {

@@ -95,12 +95,15 @@ eq('default intro matches the constant', has(tBase, TM.TOOLS_INTRO_DEFAULT.split
 const tIntro = tOnly({ tools_intro: 'Use tools wisely:' });
 eq('intro replaced', [has(tIntro, 'Use tools wisely:'), has(tIntro, 'pre-authorized'), has(tIntro, 'Enabled tools:')], [true, false, false]);
 const tRecall = tOnly({ 'tool:recall': 'RECALL OVERRIDE' });
-const line = (s, id) => s.split('\n').filter(l => l.indexOf('- ' + TM.TOOLS[id].name + ' (') === 0)[0];
+// Override keys and getPromptToolIds() use bare names (settings); the prompt
+// lists the plm_ wire names the model calls.
+const line = (s, id) => s.split('\n').filter(l => l.indexOf('- ' + TM.TOOLS[TM.wireToolName(id)].name + ' (') === 0)[0];
 eq('recall line changed', has(line(tRecall, 'recall'), 'RECALL OVERRIDE'), true);
 eq('other tools untouched', [line(tRecall, 'remember'), line(tRecall, 'run_command')], [line(tBase, 'remember'), line(tBase, 'run_command')]);
 eq('beats the legacy per-tool instructions', has(line(TM.buildSystemPromptSection(Object.assign({}, tools, { toolsInstructions: ov({ recall: 'OLD' }) }), null, { 'tool:recall': 'NEW' }), 'recall'), 'NEW'), true);
 eq('every listed tool id has default text', TM.getPromptToolIds().every(id => TM.getDefaultToolInstruction(id).length > 0), true);
 eq('recall is offered for editing', TM.getPromptToolIds().indexOf('recall') !== -1, true);
+eq('a wire-named override key also applies', has(line(tOnly({ 'tool:plm_recall': 'WIRE KEY' }), 'recall'), 'WIRE KEY'), true);
 const pt = build(ov({ 'tool:recall': 'RECALL VIA API' }));
 eq('through buildSystemPrompt', has(pt, 'RECALL VIA API'), true);
 

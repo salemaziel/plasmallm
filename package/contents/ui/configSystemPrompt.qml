@@ -46,12 +46,12 @@ BaseConfigPage {
         var cfg = buildToolsConfig();
         var model = [];
         for (var i = 0; i < ids.length; i++) {
-            var meta = ToolManager.TOOLS[ids[i]];
+            var meta = ToolManager.TOOLS[ToolManager.wireToolName(ids[i])];
             model.push({
                 key: "tool:" + ids[i],
                 label: (meta && meta.displayName) ? meta.displayName : ids[i],
                 // What the prompt uses without an override here: the Tools-settings text, localized.
-                defaultText: ToolManager.getToolInstruction(ids[i], cfg, i18n),
+                defaultText: ToolManager.getToolInstruction(ToolManager.wireToolName(ids[i]), cfg, i18n),
                 hint: ""
             });
         }

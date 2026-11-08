@@ -150,6 +150,34 @@ function buildTools(options) {
     return tools;
 }
 
+// Names this request advertised to the server. A streamed call outside this
+// set came from the server side of a gateway (or was hallucinated) and cannot
+// run locally; reporting it would make the host re-execute it and re-post a
+// tool-last transcript that strict gateways reject.
+function advertisedToolNames(tools) {
+    var names = {};
+    if (Array.isArray(tools)) {
+        for (var i = 0; i < tools.length; i++) {
+            var tool = tools[i];
+            var name = tool && (tool.name || (tool["function"] && tool["function"].name));
+            if (name) names[name] = true;
+        }
+    }
+    return names;
+}
+
+function filterAdvertisedToolCalls(calls, tools) {
+    var known = advertisedToolNames(tools);
+    var out = [];
+    if (!Array.isArray(calls)) return out;
+    for (var i = 0; i < calls.length; i++) {
+        var call = calls[i];
+        var name = call && call["function"] && call["function"].name;
+        if (name && known[name]) out.push(call);
+    }
+    return out;
+}
+
 function buildContentArray(text, attachments) {
     if (!attachments || attachments.length === 0) return text;
     var parts = [];
@@ -445,10 +473,19 @@ function sendStreaming(opts) {
             var normalized = ToolCallNormalizer.normalizeToolCalls(accumulatedToolCalls);
             ToolCallNormalizer.logNotes("openai_chat", normalized.notes);
 
-            if (normalized.calls.length > 0) {
+            // Only act on calls for tools this request advertised; anything
+            // else was executed server-side by a gateway's own agent loop.
+            var pendingToolCalls = filterAdvertisedToolCalls(normalized.calls, tools);
+            if (pendingToolCalls.length > 0) {
                 if (accumulatedCitations.length > 0) formatCitations();
-                var assistantMsg = { role: "assistant", content: accumulatedText || null, tool_calls: normalized.calls };
-                onComplete(accumulatedText, null, normalized.calls, assistantMsg);
+                var assistantMsg = { role: "assistant", content: accumulatedText || null, tool_calls: pendingToolCalls };
+                onComplete(accumulatedText, null, pendingToolCalls, assistantMsg);
+                return;
+            }
+            if (normalized.calls.length > 0) {
+                // Usable calls, none of them ours: finish as a text reply.
+                if (accumulatedCitations.length > 0) formatCitations();
+                onComplete(accumulatedText, null, null, null);
                 return;
             }
             // Every call was unusable — fall through and treat as a text reply.
@@ -472,20 +509,20 @@ function sendStreaming(opts) {
                 if (msg.citations && Array.isArray(msg.citations)) {
                     pushCitations(msg.citations);
                 }
-                var nonStreamCalls = null;
+                var fallbackCalls = [];
                 if (msg.tool_calls && msg.tool_calls.length > 0) {
                     var nsNormalized = ToolCallNormalizer.normalizeToolCalls(msg.tool_calls);
                     ToolCallNormalizer.logNotes("openai_chat/non-streaming", nsNormalized.notes);
-                    if (nsNormalized.calls.length > 0) nonStreamCalls = nsNormalized.calls;
+                    fallbackCalls = filterAdvertisedToolCalls(nsNormalized.calls, tools);
                 }
 
-                if (nonStreamCalls) {
+                if (fallbackCalls.length > 0) {
                     if (typeof msg.content === "string" && msg.content.length > 0) {
                         accumulatedText = msg.content;
                     }
                     if (accumulatedCitations.length > 0) formatCitations();
-                    msg = { role: msg.role || "assistant", content: accumulatedText, tool_calls: nonStreamCalls };
-                    onComplete(accumulatedText, null, nonStreamCalls, msg);
+                    msg = { role: msg.role || "assistant", content: accumulatedText || null, tool_calls: fallbackCalls };
+                    onComplete(accumulatedText, null, fallbackCalls, msg);
                 } else if (typeof msg.content === "string") {
                     accumulatedText = msg.content;
                     if (accumulatedCitations.length > 0) formatCitations();
@@ -581,7 +618,13 @@ function sendStreaming(opts) {
         stream: true
     };
     if (opts.reasoningEffort && opts.reasoningEffort !== "off") {
-        body.reasoning_effort = opts.reasoningEffort;
+        if (opts.reasoningModelOptions) {
+            // Some gateways (Hermes Agent) decode per-request options from
+            // model_options and ignore the top-level reasoning_effort.
+            body.model_options = { reasoning_effort: opts.reasoningEffort };
+        } else {
+            body.reasoning_effort = opts.reasoningEffort;
+        }
     }
     if (tools && tools.length > 0) {
         body.tools = tools;

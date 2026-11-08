@@ -108,8 +108,9 @@ fs.rmSync(dir, { recursive: true, force: true });
            files.slice().reverse());
         // rows.length is part of the claim: [].every() is vacuously true, so
         // without it this assertion passes loudest exactly when nothing works.
-        eq('each row is filePath TAB mtime TAB preview',
-           rows.length > 0 && rows.every(r => r.split('\t').length === 3), true);
+        // Upstream 3.3.0 (#167) appends the chat title from the meta line.
+        eq('each row is filePath TAB mtime TAB preview TAB title',
+           rows.length > 0 && rows.every(r => r.split('\t').length === 4), true);
         eq('the preview carries the first user message',
            rows.length > 0 ? rows[0].split('\t')[2] : '<no rows>', 'question 2');
         fs.rmSync(fixture, { recursive: true, force: true });

@@ -25,12 +25,15 @@ const SpeechRules = loadModule("../package/contents/ui/ttsAdapters/speechRules.j
 const OpenaiSpeech = loadModule("../package/contents/ui/ttsAdapters/openai_speech.js", { Utils, SpeechRules });
 const CustomCli = loadModule("../package/contents/ui/ttsAdapters/custom_cli.js");
 const KokoroLocal = loadModule("../package/contents/ui/ttsAdapters/kokoro_local.js", { OpenaiSpeech });
+const AgentPlatform = loadModule("../package/contents/ui/adapters/agentPlatform.js");
+const GeminiTts = loadModule("../package/contents/ui/ttsAdapters/gemini_tts.js", { AgentPlatform });
 
 const TtsAdapters = {
     backends: {
         "spd_say": SpdSay,
         "openai_speech": OpenaiSpeech,
         "kokoro_local": KokoroLocal,
+        "gemini_tts": GeminiTts,
         "custom_cli": CustomCli
     },
     get: function(id) {
@@ -41,6 +44,7 @@ const TtsAdapters = {
             { id: SpdSay.id, name: SpdSay.displayName },
             { id: OpenaiSpeech.id, name: OpenaiSpeech.displayName },
             { id: KokoroLocal.id, name: KokoroLocal.displayName },
+            { id: GeminiTts.id, name: GeminiTts.displayName },
             { id: CustomCli.id, name: CustomCli.displayName }
         ];
     }
@@ -144,7 +148,9 @@ ok(spdCmd.includes("echo TTS_READY"), "spd-say emits ready signal");
 
 // spd-say stop
 const spdStop = SpdSay.buildStopCommand();
-ok(spdStop.includes("spd-say -S"), "spd-say stop command");
+ok(spdStop.includes("spd-say -C"), "spd-say stop command cancels");
+ok(!spdStop.includes("spd-say -S"), "spd-say stop command avoids STOP ALL");
+ok(!CustomCli.buildStopCommand().includes("spd-say -S"), "custom_cli stop command avoids STOP ALL");
 
 // openai_speech
 const endpointCmd = OpenaiSpeech.buildCommand({
@@ -263,6 +269,37 @@ ok(twoPhaseCommands.length === 2, "two distinct commands were executed in sequen
 ok(twoPhaseReadyFired, "onReady fired as soon as audio returned from endpoint");
 ok(twoPhaseCompleteFired, "two-phase execution completed");
 
+// Gemini TTS backend: presets, default models, spoken style directions
+eq(Tts.providerPresets("gemini_tts").map(p => p.name), ["Google Agent Platform", "Google AI Studio"], "gemini_tts presets");
+eq(Tts.providerPresets("openai_speech").map(p => p.name), ["OpenRouter", "OpenAI", "Custom"], "openai_speech presets unchanged");
+eq(Tts.providerPresets().map(p => p.name), ["OpenRouter", "OpenAI", "Custom"], "no backend: default presets");
+eq(Tts.defaultKnownModels("gemini_tts")[0], "gemini-3.8-flash-lite-tts", "gemini_tts default models");
+eq(Tts.defaultKnownModels("openai_speech")[0], "google/gemini-3.8-flash-lite-tts", "openai_speech default models unchanged");
+ok(Tts.backendChoices().some(b => b.id === "gemini_tts"), "gemini_tts listed as a backend");
+eq(Tts.naturalStyleDirection("warm and unhurried"), "warm and unhurried", "natural-language hint is a direction");
+eq(Tts.naturalStyleDirection("<sarcastic>"), "", "tag hint is markup, not a direction");
+eq(Tts.naturalStyleDirection("[whispering]"), "", "bracket hint is markup, not a direction");
+eq(Tts.naturalStyleDirection("sarcastic"), "", "single word becomes a tag, not a direction");
+eq(Tts.naturalStyleDirection("<speak>{text}</speak>"), "", "placeholder template is markup");
+eq(Tts.naturalStyleDirection("  "), "", "blank hint");
+
+let geminiSynth = "";
+Tts.speak({
+    config: {
+        ttsEnabled: true, ttsBackend: "gemini_tts", ttsApiEndpoint: "https://aiplatform.googleapis.com",
+        ttsModelName: "gemini-3.8-flash-lite-tts", ttsVoice: "Kore", ttsStyleHint: "like a pirate"
+    },
+    text: "Ahoy there.",
+    apiKey: "AQ.key",
+    runCommand: function(cmd, cb) {
+        if (!geminiSynth) geminiSynth = cmd;
+        cb(null, { stdout: "TTS_READY", stderr: "", exitCode: 0 });
+    },
+    callback: function() {}
+});
+ok(geminiSynth.indexOf("Delivery: like a pirate") !== -1, "speak passes natural style hint to Gemini TTS as a direction");
+ok(geminiSynth.indexOf("prebuiltVoiceConfig") !== -1, "speak passes configured voice");
+
 // 5. fetchModels Tests
 // Mock XMLHttpRequest for OpenaiSpeech.fetchModels
 function createMockXhr(status, responseData) {
@@ -371,7 +408,7 @@ ok(!promptNoTts.includes("## Text-to-Speech"), "TTS section omitted when ttsEnab
 
 // 7. SetTtsStyle Tool Tests
 const SetTtsStyle = loadModule("../package/contents/ui/tools/SetTtsStyle.js");
-eq(SetTtsStyle.name, "set_tts_style", "tool name is set_tts_style");
+eq(SetTtsStyle.name, "plm_set_tts_style", "tool name is plm_set_tts_style");
 ok(SetTtsStyle.parameters.properties.style, "style parameter defined");
 ok(SetTtsStyle.parameters.properties.scope, "scope parameter defined");
 eq(SetTtsStyle.sideEffect, true, "sideEffect is true");
@@ -433,7 +470,7 @@ ok(gatingError.includes("disabled"), "error reported when style control disabled
 // 8. ToolManager integration tests
 const ToolManager = loadModule("../package/contents/ui/toolManager.js", {
     ToolRegistry: {
-        getTool: (n) => n === "set_tts_style" ? SetTtsStyle : null,
+        getTool: (n) => n === "plm_set_tts_style" ? SetTtsStyle : null,
         getToolConfigUI: () => "",
         getAllTools: () => [SetTtsStyle]
     },
@@ -448,25 +485,25 @@ const disabledTools1 = ToolManager.getEnabledTools({
     ttsEnabled: false,
     ttsAllowAgentStyleControl: true
 });
-ok(disabledTools1.indexOf("set_tts_style") === -1, "set_tts_style disabled when ttsEnabled: false");
+ok(disabledTools1.indexOf("plm_set_tts_style") === -1, "plm_set_tts_style disabled when ttsEnabled: false");
 
 const disabledTools2 = ToolManager.getEnabledTools({
     enableTools: true,
     ttsEnabled: true,
     ttsAllowAgentStyleControl: false
 });
-ok(disabledTools2.indexOf("set_tts_style") === -1, "set_tts_style disabled when ttsAllowAgentStyleControl: false");
+ok(disabledTools2.indexOf("plm_set_tts_style") === -1, "plm_set_tts_style disabled when ttsAllowAgentStyleControl: false");
 
 const enabledTools = ToolManager.getEnabledTools({
     enableTools: true,
     ttsEnabled: true,
     ttsAllowAgentStyleControl: true
 });
-ok(enabledTools.indexOf("set_tts_style") >= 0, "set_tts_style enabled when both flags true");
+ok(enabledTools.indexOf("plm_set_tts_style") >= 0, "plm_set_tts_style enabled when both flags true");
 
-ok(ToolManager.isAutoRun("set_tts_style", {}), "set_tts_style auto-runs without user modal");
-eq(ToolManager.toolIconName("set_tts_style"), "audio-volume-high", "set_tts_style uses audio icon");
-ok(ToolManager.resultLabel("set_tts_style", { style: "<sarcastic>", scope: "turn" }).includes("<sarcastic>"), "resultLabel formats tone pill");
+ok(ToolManager.isAutoRun("plm_set_tts_style", {}), "plm_set_tts_style auto-runs without user modal");
+eq(ToolManager.toolIconName("plm_set_tts_style"), "audio-volume-high", "plm_set_tts_style uses audio icon");
+ok(ToolManager.resultLabel("plm_set_tts_style", { style: "<sarcastic>", scope: "turn" }).includes("<sarcastic>"), "resultLabel formats tone pill");
 
 // 9. Message-level Style Hint & Turn Lifecycle Tests
 function resolveStyleHint(overrideStyle, msgIndex, displayMsgs, effectiveHint) {
@@ -514,7 +551,7 @@ function handleTurnStart(depth, newStyle) {
 handleTurnStart(0, "");
 eq(turnTtsStyleHint, "", "turn style initially empty");
 
-// Model invokes set_tts_style in Turn 1
+// Model invokes plm_set_tts_style in Turn 1
 handleTurnStart(1, "<sarcastic>");
 eq(turnTtsStyleHint, "<sarcastic>", "turn style set by tool");
 

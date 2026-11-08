@@ -14,8 +14,11 @@ const TM = load('toolManager.js');
 const Registry = load('tools/index.js');
 
 console.log('\nregistry');
+// Tool ids are the plm_ wire names (upstream #182); fork tools follow suit so
+// the adapters do not drop their calls as unadvertised.
 const names = Registry.tools.map(t => t.module.name);
-eq('recall is registered', names.indexOf('recall') !== -1, true);
+eq('recall is registered', names.indexOf('plm_recall') !== -1, true);
+eq('every registered tool is in the plm_ namespace', names.filter(n => n.indexOf('plm_') !== 0), []);
 eq('no duplicate tool names', names.length, new Set(names).size);
 eq('every registered module has a name and execute',
    Registry.tools.filter(t => !t.module.name || typeof t.module.execute !== 'function').length, 0);
@@ -23,35 +26,35 @@ eq('every registered module has a name and execute',
 console.log('\ngating');
 const base = { enableTools: true, memoryEnabled: true, memoryAutoRun: true };
 const on = TM.getEnabledTools(base);
-eq('memory on -> all three tools', ['remember','forget','recall'].every(n => on.indexOf(n) !== -1), true);
+eq('memory on -> all three tools', ['plm_remember','plm_forget','plm_recall'].every(n => on.indexOf(n) !== -1), true);
 const off = TM.getEnabledTools({ enableTools: true, memoryEnabled: false });
-eq('memory off -> none of them', ['remember','forget','recall'].some(n => off.indexOf(n) !== -1), false);
+eq('memory off -> none of them', ['plm_remember','plm_forget','plm_recall'].some(n => off.indexOf(n) !== -1), false);
 
 console.log('\nmetadata resolves (a missing registry entry silently drops the tool)');
-for (const id of ['remember','forget','recall']) {
+for (const id of ['plm_remember','plm_forget','plm_recall']) {
   const meta = TM.getToolMetadata(id, base);
   eq(`${id} resolves`, !!meta, true);
   eq(`${id} has a schema`, !!(meta && meta.parameters && meta.parameters.properties), true);
 }
 eq('recall needs no justification',
-   TM.getToolMetadata('recall', base).parameters.required, ['query']);
+   TM.getToolMetadata('plm_recall', base).parameters.required, ['query']);
 eq('remember still demands one',
-   TM.getToolMetadata('remember', base).parameters.required.indexOf('justification') !== -1, true);
+   TM.getToolMetadata('plm_remember', base).parameters.required.indexOf('justification') !== -1, true);
 
 console.log('\nauto-run');
-eq('recall auto-runs (read-only)', TM.isAutoRun('recall', base), true);
-eq('remember follows the setting', TM.isAutoRun('remember', base), true);
-eq('remember respects it being off', TM.isAutoRun('remember', { memoryEnabled: true, memoryAutoRun: false }), false);
-eq('forget respects it being off', TM.isAutoRun('forget', { memoryEnabled: true, memoryAutoRun: false }), false);
+eq('recall auto-runs (read-only)', TM.isAutoRun('plm_recall', base), true);
+eq('remember follows the setting', TM.isAutoRun('plm_remember', base), true);
+eq('remember respects it being off', TM.isAutoRun('plm_remember', { memoryEnabled: true, memoryAutoRun: false }), false);
+eq('forget respects it being off', TM.isAutoRun('plm_forget', { memoryEnabled: true, memoryAutoRun: false }), false);
 
 console.log('\nschemas reach the wire');
 const schemas = TM.buildToolSchemas ? TM.buildToolSchemas(base) : null;
 if (schemas) {
   const ids = schemas.map(s => (s.function && s.function.name) || s.name);
-  eq('recall is in the built schema list', ids.indexOf('recall') !== -1, true);
+  eq('recall is in the built schema list', ids.indexOf('plm_recall') !== -1, true);
 }
 const section = TM.buildSystemPromptSection(base, null);
-eq('recall is described in the system prompt', section.indexOf('recall') !== -1, true);
+eq('recall is described in the system prompt', section.indexOf('plm_recall') !== -1, true);
 
 // The store refuses ambiguous references; these check the tools actually
 // surface that refusal instead of reporting a success the user cannot see is
@@ -80,7 +83,7 @@ console.log('\nforget — an ambiguous phrase is reported, not guessed at');
 console.log('\nremember — replaces routes to update, not a second add');
 {
   const Remember = load('tools/Remember.js');
-  const meta = TM.getToolMetadata('remember', base);
+  const meta = TM.getToolMetadata('plm_remember', base);
   eq('replaces is offered', !!meta.parameters.properties.replaces, true);
   eq('but is not required', meta.parameters.required.indexOf('replaces'), -1);
 

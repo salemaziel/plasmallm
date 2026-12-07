@@ -372,12 +372,12 @@ PlasmoidItem {
             var needsStop = root.isDrivingActive || root.isDrivingPending || root.isHandshakePending;
             root.isHandshakePending = false;
             root.isDrivingPending = false;
+            root.isDrivingActive = false;
             driverPendingTimeoutTimer.stop();
             driverRateLimitRetryTimer.stop();
             if (needsStop) {
                 DriverManager.stopSession(function(err) {
                     if (!err) {
-                        root.isDrivingActive = false;
                         console.log("[PlasmaLLM] Drive session disconnected. Auto mode disabled.");
                     } else {
                         root.appendDisplayMessage("error", i18n("Failed to stop driving: %1", DriverManager.dbusErrorMessage(err)), { shared: false });
@@ -3784,7 +3784,7 @@ PlasmoidItem {
 
         if (Plasmoid.configuration.enableDesktopAutomation) {
             DriverManager.checkDriverSession(function(alive, info) {
-                if (!alive && root.isDrivingActive) {
+                if (alive === false && root.isDrivingActive) {
                     root.handleDriverSessionLost(info);
                 }
                 proceed();
@@ -5421,13 +5421,14 @@ PlasmoidItem {
                     root.isDrivingActive = false;
                     root.isDrivingPending = false;
                     driverPendingTimeoutTimer.stop();
+                    root.sessionAutoMode = false;
                 } else if (err && err.reason === "rate_limited") {
                     // Keep auto mode on and try again once the daemon's cooldown ends.
                     root.isDrivingActive = false;
                     root.isDrivingPending = false;
                     driverPendingTimeoutTimer.stop();
                     var retryAfter = (err.detail && err.detail.retry_after_s) ? err.detail.retry_after_s : 2;
-                    driverRateLimitRetryTimer.interval = Math.max(1, retryAfter) * 1000;
+                    driverRateLimitRetryTimer.interval = Math.max(1, Math.ceil(retryAfter)) * 1000;
                     driverRateLimitRetryTimer.restart();
                 } else if (err) {
                     root.appendDisplayMessage("error", i18n("Failed to start drive session: %1", err.error || err), { shared: false });
@@ -5719,7 +5720,7 @@ PlasmoidItem {
                         }, true);
                     } else if (root.isDrivingActive) {
                         DriverManager.checkDriverSession(function(alive, info) {
-                            if (!alive) root.handleDriverSessionLost(info);
+                            if (alive === false) root.handleDriverSessionLost(info);
                         }, false);
                     }
                 }

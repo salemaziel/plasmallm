@@ -277,6 +277,82 @@ console.log('\nstopSession ownership and handshake counter');
   eq('commands refused after stop', typeof err, 'string');
 }
 
+console.log('\nreview regressions');
+{
+  const { D, bus } = granted(() => ({ err: dbusErr('org.freedesktop.DBus.Error.NoReply', 'timeout') }));
+  let result;
+  D.checkDriverSession(x => { result = x; });
+  eq('transient owner check returns unknown', result, null);
+  eq('transient owner check does not fall back to an owner-blind check', bus.members().slice(-1), ['GetSessionInfo']);
+  bus.handlers.StopSession = () => ({ ok: ok() });
+  D.stopSession();
+  eq('session remains stoppable after check failure', bus.members().slice(-1), ['StopSession']);
+}
+{
+  const { D, bus } = granted(() => ({ err: UNKNOWN }));
+  bus.handlers.IsSessionActive = () => ({ err: dbusErr('org.freedesktop.DBus.Error.NoReply', 'timeout') });
+  let result;
+  D.checkDriverSession(x => { result = x; });
+  eq('legacy check failure returns unknown', result, null);
+  bus.handlers.StopSession = () => ({ ok: ok() });
+  D.stopSession();
+  eq('legacy check failure keeps session stoppable', bus.members().slice(-1), ['StopSession']);
+}
+{
+  const D = fresh();
+  const bus = mkBus({
+    StartSessionEx: () => ({ ok: ex(true, 'tok', 'granted', { token_id: 'mine' }) }),
+    IsSessionActive: () => ({ err: dbusErr('org.freedesktop.DBus.Error.NoReply', 'timeout') }),
+    StopSession: () => ({ ok: ok() }),
+  });
+  D.init(bus);
+  const result = start(D, 'c');
+  eq('failed grant confirmation releases session', bus.members(), ['StartSessionEx', 'IsSessionActive', 'StopSession']);
+  eq('confirmation error reported', /IsSessionActive failed/.test(result.err.error), true);
+}
+{
+  const D = fresh();
+  const bus = { asyncCall(opts, onOk) {
+    if (opts.member === 'StartSessionEx') onOk(w(true), w('tok'), w('granted'), w('{}'));
+    else onOk(true);
+  } };
+  D.init(bus);
+  eq('wrapped positional reply shape', start(D, 'c').tok, 'tok');
+  eq('retry text rounds up', D.reasonMessage('rate_limited', { retry_after_s: 4.1 }), 'Session requests are rate limited; try again in 5 s.');
+  eq('takeover wording', D.reasonMessage('superseded', {}), 'Another client took over the desktop session.');
+}
+{
+  const { D, bus } = granted(() => ({ ok: info(true, 'p', 1, 1, 'mine') }));
+  bus.handlers.StopSession = () => ({ hold: true });
+  D.stopSession();
+  start(D, 'c');
+  bus.held.StopSession.onOk(ok());
+  let result;
+  D.checkDriverSession(x => { result = x; });
+  eq('late stop reply does not erase a newer session', result, true);
+}
+{
+  const fs = require('fs');
+  const path = require('path');
+  const qml = fs.readFileSync(path.join(__dirname, '../package/contents/ui/main.qml'), 'utf8');
+  const toggle = qml.slice(qml.indexOf('onSessionAutoModeChanged:'), qml.indexOf('property int driverHandshakeSeq'));
+  eq('toggle clears active before stop', toggle.indexOf('root.isDrivingActive = false') < toggle.indexOf('DriverManager.stopSession('), true);
+  const stopped = qml.slice(qml.indexOf('err && err.reason === "stopped"'), qml.indexOf('err && err.reason === "rate_limited"'));
+  eq('stopped turns auto mode off', stopped.includes('root.sessionAutoMode = false'), true);
+  eq('retry timer rounds up', qml.includes('Math.max(1, Math.ceil(retryAfter)) * 1000'), true);
+}
+{
+  const D = fresh();
+  D.init(mkBus({ StartSessionEx: () => ({ ok: ex(false, '', 'rate_limited', { retry_after_s: 4.1 }) }) }));
+  const tool = require('./qmlmodule').load('tools/driver/StartSession.js');
+  // The tool loader has a distinct module instance: initialize its imported manager.
+  const manager = require('./qmlmodule').load('driverManager.js');
+  manager.init(mkBus({ StartSessionEx: () => ({ ok: ex(false, '', 'rate_limited', { retry_after_s: 4.1 }) }) }));
+  let error;
+  tool.execute({}, { config: {}, onDone: (out, err) => { error = err; } });
+  eq('model retry text rounds up', /retry no sooner than 5 seconds/.test(error), true);
+}
+
 console.log('\nexecuteCommand');
 {
   const D = fresh();

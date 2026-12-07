@@ -61,7 +61,7 @@ function isUnknownMethodError(r) {
 // Flatten every reply shape the binding is known to produce into a plain array.
 function replyValues(args) {
     var vals = [];
-    if (args.length > 0 && args[0] !== null && typeof args[0] === "object" && !Array.isArray(args[0])) {
+    if (args.length === 1 && args[0] !== null && typeof args[0] === "object" && !Array.isArray(args[0])) {
         var r = args[0];
         if (r.values && r.values.length !== undefined) {
             vals = Array.prototype.slice.call(r.values);
@@ -140,12 +140,15 @@ function stopSession(callback) {
     }
     // Never send StopSession for a session this widget does not own: the daemon
     // would end another client's session.
-    if (token === "" && pendingHandshakes <= 0) {
+    if (token === "" && myTokenId === "" && pendingHandshakes <= 0) {
         isSessionActive = false;
         resetSessionCaches();
         if (callback) callback(null);
         return;
     }
+    token = "";
+    isSessionActive = false;
+    resetSessionCaches();
     dbusBus.asyncCall({
         service: "com.joshuaroman.plasmallm.DesktopDriver",
         path: "/com/joshuaroman/plasmallm/DesktopDriver",
@@ -153,14 +156,8 @@ function stopSession(callback) {
         member: "StopSession",
         arguments: []
     }, function() {
-        token = "";
-        isSessionActive = false;
-        resetSessionCaches();
         if (callback) callback(null);
     }, function(err) {
-        token = "";
-        isSessionActive = false;
-        resetSessionCaches();
         if (callback) callback(err);
     });
 }
@@ -172,12 +169,12 @@ function reasonMessage(reason, detail) {
     }
     if (reason === "rate_limited") {
         return "Session requests are rate limited" +
-            (detail.retry_after_s !== undefined ? "; try again in " + detail.retry_after_s + " s." : ".");
+            (detail.retry_after_s !== undefined ? "; try again in " + Math.ceil(detail.retry_after_s) + " s." : ".");
     }
     if (reason === "denied") return "Desktop control was denied.";
     if (reason === "timeout") return "The authorization request timed out.";
     if (reason === "portal_failed") return "The screen-capture portal could not be started.";
-    if (reason === "superseded") return "The session request was replaced by a newer one.";
+    if (reason === "superseded") return "Another client took over the desktop session.";
     if (reason === "stopped") return "The session request was cancelled.";
     return "Session was not granted (" + reason + ").";
 }
@@ -206,13 +203,19 @@ function startSession(clientToken, callback, options) {
             member: "IsSessionActive",
             arguments: []
         }, function() {
-            var active = replyValues(Array.prototype.slice.call(arguments))[0];
+            var args = Array.prototype.slice.call(arguments);
+            if (args[0] && args[0].isError) {
+                var err = args[0];
+                stopSession(function() { done({error: "IsSessionActive failed: " + dbusErrorMessage(err)}); });
+                return;
+            }
+            var active = replyValues(args)[0];
             active = (active === true || active === "true");
             isSessionActive = active;
             done(null, token, active);
         }, function(err) {
             isSessionActive = false;
-            done({error: "IsSessionActive failed: " + dbusErrorMessage(err)});
+            stopSession(function() { done({error: "IsSessionActive failed: " + dbusErrorMessage(err)}); });
         });
     }
 
@@ -278,7 +281,7 @@ function getSessionInfo(callback) {
     }, function() {
         var args = Array.prototype.slice.call(arguments);
         if (args.length > 0 && args[0] !== null && typeof args[0] === "object" && args[0].isError) {
-            if (callback) callback(null);
+            if (callback) callback(null, isUnknownMethodError(args[0]));
             return;
         }
         var vals = replyValues(args);
@@ -294,9 +297,7 @@ function getSessionInfo(callback) {
             tokenId: String(vals[4] || "")
         });
     }, function(err) {
-        // Older daemons have no GetSessionInfo (UnknownMethod); any failure
-        // means the caller should fall back to IsSessionActive.
-        if (callback) callback(null);
+        if (callback) callback(null, isUnknownMethodError(err));
     });
 }
 
@@ -374,7 +375,7 @@ function startSessionLegacy(clientToken, callback) {
                 if (callback) callback(null, token, active);
             }, function(err) {
                 isSessionActive = false;
-                if (callback) callback({error: "IsSessionActive failed: " + dbusErrorMessage(err)});
+                stopSession(function() { if (callback) callback({error: "IsSessionActive failed: " + dbusErrorMessage(err)}); });
             });
         } else {
             if (callback) callback({error: "Session denied or invalid token received. Args: " + JSON.stringify(args)});
@@ -459,12 +460,7 @@ function executeCommand(method, params, callback) {
 
 function checkDriverSession(callback, keepTokenIfInactive) {
     if (!dbusBus) {
-        if (!keepTokenIfInactive) {
-            isSessionActive = false;
-            token = "";
-            resetSessionCaches();
-        }
-        if (callback) callback(false);
+        if (callback) callback(null);
         return;
     }
     if (token === "") {
@@ -483,9 +479,10 @@ function checkDriverSession(callback, keepTokenIfInactive) {
     // session, so with a session id from StartSessionEx compare against it.
     // callback(alive, info) gets the info so callers can name a new owner.
     if (myTokenId !== "") {
-        getSessionInfo(function(info) {
+        getSessionInfo(function(info, unsupported) {
             if (info === null) {
-                checkDriverSessionLegacy(callback, keepTokenIfInactive);
+                if (unsupported) checkDriverSessionLegacy(callback, keepTokenIfInactive);
+                else if (callback) callback(null);
                 return;
             }
             var alive = info.active && info.tokenId === myTokenId;
@@ -516,12 +513,7 @@ function checkDriverSessionLegacy(callback, keepTokenIfInactive) {
         if (args.length > 0 && args[0] !== null && typeof args[0] === 'object') {
             var replyObj = args[0];
             if (replyObj.isError) {
-                if (!keepTokenIfInactive) {
-                    isSessionActive = false;
-                    token = "";
-                    resetSessionCaches();
-                }
-                if (callback) callback(false);
+                if (callback) callback(null);
                 return;
             }
             if (replyObj.values && replyObj.values.length > 0) {
@@ -547,12 +539,7 @@ function checkDriverSessionLegacy(callback, keepTokenIfInactive) {
         }
         if (callback) callback(isAct);
     }, function(err) {
-        if (!keepTokenIfInactive) {
-            isSessionActive = false;
-            token = "";
-            resetSessionCaches();
-        }
-        if (callback) callback(false);
+        if (callback) callback(null);
     });
 }
 

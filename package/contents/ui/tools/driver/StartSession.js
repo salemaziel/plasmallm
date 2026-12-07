@@ -112,9 +112,11 @@ function execute(args, context) {
                     ") already holds the desktop session. Do not retry; tell the user.";
             } else if (err.reason === "rate_limited") {
                 errMsg = "Session requests are rate limited" +
-                    (detail.retry_after_s !== undefined ? "; retry no sooner than " + detail.retry_after_s + " seconds from now" : "") +
+                    (detail.retry_after_s !== undefined ? "; retry no sooner than " + Math.ceil(detail.retry_after_s) + " seconds from now" : "") +
                     ". Do not loop; tell the user and wait.";
-            } else if (err.reason === "denied" || err.reason === "timeout" || err.reason === "superseded") {
+            } else if (err.reason === "superseded") {
+                errMsg = "Another client took over the desktop session. Do not retry unless the user asks.";
+            } else if (err.reason === "denied" || err.reason === "timeout") {
                 errMsg = "Desktop session was not granted (" + err.reason + "). Do not retry unless the user asks.";
             }
             if (context.replaceDisplayMessage) {

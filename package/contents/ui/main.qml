@@ -5468,7 +5468,7 @@ PlasmoidItem {
         if (!wasActive) return;
         var msg;
         if (info && info.active && info.ownerPid) {
-            msg = i18n("Drive session taken over by %1 (PID %2)", info.ownerName || i18n("another client"), info.ownerPid);
+            msg = i18n("Drive session taken over by %1 (PID %2)", info.ownerName || i18n("another client"), String(info.ownerPid));
         } else {
             msg = i18n("Drive session ended");
         }

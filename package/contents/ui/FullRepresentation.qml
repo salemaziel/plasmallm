@@ -505,6 +505,9 @@ PlasmaExtras.Representation {
                 PlasmaComponents.ToolTip.visible: hovered && PlasmaComponents.ToolTip.text !== ""
                 onClicked: {
                     root.sessionAutoMode = !root.sessionAutoMode;
+                    // A click on a checkable button sets `checked` directly, which
+                    // drops the binding; restore it so the icon follows the session.
+                    checked = Qt.binding(function() { return root.isDrivingActive; });
                     inputField.forceActiveFocus();
                 }
             }

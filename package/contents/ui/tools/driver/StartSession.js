@@ -104,10 +104,25 @@ function execute(args, context) {
     var clientToken = context.config.desktopAutomationToken || "";
     DriverManager.startSession(clientToken, function(err, token, isAlreadyAuthorized) {
         if (err) {
-            if (context.replaceDisplayMessage) {
-                context.replaceDisplayMessage("tool_running_rich", err.error || err, "error");
+            var errMsg = err.error || err;
+            var detail = err.detail || {};
+            if (err.reason === "busy") {
+                errMsg = "Another client (" + (detail.owner_name || "unknown") + ", PID " +
+                    (detail.owner_pid !== undefined ? detail.owner_pid : "unknown") +
+                    ") already holds the desktop session. Do not retry; tell the user.";
+            } else if (err.reason === "rate_limited") {
+                errMsg = "Session requests are rate limited" +
+                    (detail.retry_after_s !== undefined ? "; retry no sooner than " + Math.ceil(detail.retry_after_s) + " seconds from now" : "") +
+                    ". Do not loop; tell the user and wait.";
+            } else if (err.reason === "superseded") {
+                errMsg = "Another client took over the desktop session. Do not retry unless the user asks.";
+            } else if (err.reason === "denied" || err.reason === "timeout") {
+                errMsg = "Desktop session was not granted (" + err.reason + "). Do not retry unless the user asks.";
             }
-            context.onDone("", err.error || err, 1);
+            if (context.replaceDisplayMessage) {
+                context.replaceDisplayMessage("tool_running_rich", errMsg, "error");
+            }
+            context.onDone("", errMsg, 1);
         } else if (isAlreadyAuthorized) {
             finalizeWithScreenshot(true);
         } else {

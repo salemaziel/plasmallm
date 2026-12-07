@@ -367,19 +367,28 @@ PlasmoidItem {
         if (sessionAutoMode) {
             ensureDriverSessionActive();
         } else {
+            // Invalidate any handshake still in flight: its reply is stale now.
+            root.driverHandshakeSeq++;
+            var needsStop = root.isDrivingActive || root.isDrivingPending || root.isHandshakePending;
             root.isHandshakePending = false;
-            if (root.isDrivingActive) {
+            root.isDrivingPending = false;
+            root.isDrivingActive = false;
+            driverPendingTimeoutTimer.stop();
+            driverRateLimitRetryTimer.stop();
+            if (needsStop) {
                 DriverManager.stopSession(function(err) {
                     if (!err) {
-                        root.isDrivingActive = false;
                         console.log("[PlasmaLLM] Drive session disconnected. Auto mode disabled.");
                     } else {
-                        root.appendDisplayMessage("error", i18n("Failed to stop driving: %1", err.error || err), { shared: false });
+                        root.appendDisplayMessage("error", i18n("Failed to stop driving: %1", DriverManager.dbusErrorMessage(err)), { shared: false });
                     }
                 });
             }
         }
     }
+    // Bumped whenever a driver handshake starts or is cancelled; a reply that
+    // carries an older value is stale and must not touch state.
+    property int driverHandshakeSeq: 0
     property bool taskAutoMode: false
     property bool sessionFullAutoMode: false
     property bool isDriverServiceActive: false
@@ -3774,7 +3783,10 @@ PlasmoidItem {
         };
 
         if (Plasmoid.configuration.enableDesktopAutomation) {
-            DriverManager.checkDriverSession(function(alive) {
+            DriverManager.checkDriverSession(function(alive, info) {
+                if (alive === false && root.isDrivingActive) {
+                    root.handleDriverSessionLost(info);
+                }
                 proceed();
             });
         } else {
@@ -5391,14 +5403,40 @@ PlasmoidItem {
     function ensureDriverSessionActive() {
         if (Plasmoid.configuration.enableDesktopAutomation && root.isDriverServiceActive && !root.isDrivingActive && !root.isHandshakePending) {
             root.isHandshakePending = true;
+            root.driverHandshakeSeq++;
+            var mySeq = root.driverHandshakeSeq;
             var clientToken = Plasmoid.configuration.desktopAutomationToken || "";
             DriverManager.startSession(clientToken, function(err, token, isAlreadyAuthorized) {
+                if (mySeq !== root.driverHandshakeSeq) {
+                    // Auto mode was turned off (or off and on again) while this
+                    // call was in flight. Drop the result; release a granted
+                    // session only if no newer handshake or session is using it.
+                    if (!err && token && !root.sessionAutoMode && !root.isHandshakePending && !root.isDrivingActive) {
+                        DriverManager.stopSession();
+                    }
+                    return;
+                }
                 root.isHandshakePending = false;
-                if (err) {
+                if (err && err.reason === "stopped") {
+                    root.isDrivingActive = false;
+                    root.isDrivingPending = false;
+                    driverPendingTimeoutTimer.stop();
+                    root.sessionAutoMode = false;
+                } else if (err && err.reason === "rate_limited") {
+                    // Keep auto mode on and try again once the daemon's cooldown ends.
+                    root.isDrivingActive = false;
+                    root.isDrivingPending = false;
+                    driverPendingTimeoutTimer.stop();
+                    var retryAfter = (err.detail && err.detail.retry_after_s) ? err.detail.retry_after_s : 2;
+                    driverRateLimitRetryTimer.interval = Math.max(1, Math.ceil(retryAfter)) * 1000;
+                    driverRateLimitRetryTimer.restart();
+                } else if (err) {
                     root.appendDisplayMessage("error", i18n("Failed to start drive session: %1", err.error || err), { shared: false });
                     root.isDrivingActive = false;
                     root.isDrivingPending = false;
                     driverPendingTimeoutTimer.stop();
+                    // Turn auto mode off so the status timer does not retry every 3 s.
+                    root.sessionAutoMode = false;
                 } else {
                     if (isAlreadyAuthorized === true) {
                         root.isDrivingActive = true;
@@ -5418,6 +5456,24 @@ PlasmoidItem {
                 }
             });
         }
+    }
+
+    // The session this widget held is gone (taken over, stopped from the tray,
+    // or the daemon dropped it). Stop auto mode so nothing re-handshakes in a loop.
+    function handleDriverSessionLost(info) {
+        var wasActive = root.isDrivingActive;
+        root.isDrivingActive = false;
+        root.isDrivingPending = false;
+        driverPendingTimeoutTimer.stop();
+        if (!wasActive) return;
+        var msg;
+        if (info && info.active && info.ownerPid) {
+            msg = i18n("Drive session taken over by %1 (PID %2)", info.ownerName || i18n("another client"), String(info.ownerPid));
+        } else {
+            msg = i18n("Drive session ended");
+        }
+        root.sessionAutoMode = false;
+        root.appendDisplayMessage("error", msg, { shared: false });
     }
 
     Connections {
@@ -5645,7 +5701,8 @@ PlasmoidItem {
                     root.isDrivingPending = false;
                     driverPendingTimeoutTimer.stop();
                 } else {
-                    if (root.sessionAutoMode && !root.isDrivingActive && !root.isDrivingPending) {
+                    if (root.sessionAutoMode && !root.isDrivingActive && !root.isDrivingPending
+                            && !root.isHandshakePending && !driverRateLimitRetryTimer.running) {
                         root.ensureDriverSessionActive();
                     } else if (root.isDrivingPending) {
                         DriverManager.checkDriverSession(function(alive) {
@@ -5662,9 +5719,9 @@ PlasmoidItem {
                             }
                         }, true);
                     } else if (root.isDrivingActive) {
-                        DriverManager.checkDriverSession(function(alive) {
-                            root.isDrivingActive = alive;
-                        }, true);
+                        DriverManager.checkDriverSession(function(alive, info) {
+                            if (alive === false) root.handleDriverSessionLost(info);
+                        }, false);
                     }
                 }
             });
@@ -5679,6 +5736,8 @@ PlasmoidItem {
             if (root.isDrivingPending) {
                 root.isDrivingPending = false;
                 root.isDrivingActive = false;
+                // Otherwise desktopDriverStatusTimer restarts the handshake 3 s later.
+                root.sessionAutoMode = false;
                 displayMessages.append({
                     role: "error",
                     content: i18n("Desktop automation consent timed out."),
@@ -5686,6 +5745,24 @@ PlasmoidItem {
                     timestamp: root.currentTimestamp()
                 });
             }
+        }
+    }
+
+    // One-shot retry after the daemon reports rate_limited; restart() replaces
+    // a pending retry, so there is never more than one.
+    Timer {
+        id: driverRateLimitRetryTimer
+        interval: 2000
+        repeat: false
+        onTriggered: {
+            if (root.sessionAutoMode) root.ensureDriverSessionActive();
+        }
+    }
+
+    Component.onDestruction: {
+        // The async reply arrives after root is gone, so no callback.
+        if (root.isDrivingActive || root.isDrivingPending || root.isHandshakePending) {
+            DriverManager.stopSession();
         }
     }
 

@@ -600,7 +600,7 @@ Interact with the user's desktop (0-1000 coordinate scale).
 - **Global Context**: Call \`plm_DesktopResetContext\` to clear the window focus boundaries and return to the global full-screen mode.
 
 ### WINDOWS & SCROLLING CONTROL
-- **Window Management**: Call \`plm_DesktopWindowControl(uuid=..., action=...)\` to focus/restore, minimize, maximize, close, or resize/reposition windows.
+- **Window Management**: Call \`plm_DesktopWindowControl(uuid=..., action=...)\` to activate (raise and focus), restore, minimize, maximize, close, or resize/reposition windows. Setting an operating context does not bring a window to the front: call \`action="activate"\` first when the target window may be covered by another one.
 - **Scrolling**: Call \`plm_DesktopScroll(direction=...)\` to scroll pages or scrollable areas. Provide coordinates \`nx\` and \`ny\` to hover over the target scroll container first.
 
 ### RETRIEVING TEXT SELECTION

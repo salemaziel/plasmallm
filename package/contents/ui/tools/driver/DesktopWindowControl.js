@@ -8,7 +8,7 @@
 
 var name = "plm_DesktopWindowControl";
 var displayName = "Desktop Window Control";
-var description = "Performs window management actions (focusing/restoring, minimizing, maximizing, closing, or moving/resizing) on a window by its UUID.";
+var description = "Performs window management actions (activating, which raises and focuses, restoring, minimizing, maximizing, closing, or moving/resizing) on a window by its UUID.";
 var parameters = {
     type: "object",
     properties: {
@@ -16,7 +16,7 @@ var parameters = {
         pending_tasks: { type: "string", description: "What you still need to do." },
         planned_actions: { type: "string", description: "What you plan to do." },
         uuid: { type: "string", description: "The ID of the target window (e.g. 'w1', 'w2', etc.)." },
-        action: { type: "string", enum: ["minimize", "maximize", "restore", "close", "move_resize"], description: "The action to apply." },
+        action: { type: "string", enum: ["activate", "minimize", "maximize", "restore", "close", "move_resize"], description: "The action to apply. 'activate' raises and focuses the window; 'restore' only un-minimizes and un-maximizes, it does not raise." },
         nx: { type: "integer", minimum: 0, maximum: 1000, description: "New X coordinate (0-1000) for the left edge of the window. Required only for 'move_resize'." },
         ny: { type: "integer", minimum: 0, maximum: 1000, description: "New Y coordinate (0-1000) for the top edge of the window. Required only for 'move_resize'." },
         nw: { type: "integer", minimum: 1, maximum: 1000, description: "New width (0-1000 scale) for the window. Required only for 'move_resize'." },

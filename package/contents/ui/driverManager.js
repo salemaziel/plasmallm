@@ -13,12 +13,77 @@ var dbusBus = null;
 var screenshotPathCallback = null;
 var activeContextUuid = "";
 var openWindowsList = [];
+var activeContextGeometry = null;
+var activeContextGeneration = 0;
+// token_id of the session this widget was granted (StartSessionEx only); used
+// to tell "my session is active" from "someone else's session is active".
+var myTokenId = "";
+// Handshakes in flight. A counter, not a flag: two can overlap and the first
+// reply must not make the second look finished.
+var pendingHandshakes = 0;
+
+var DBUS_SERVICE = "com.joshuaroman.plasmallm.DesktopDriver";
+var DBUS_PATH = "/com/joshuaroman/plasmallm/DesktopDriver";
 
 function unwrapDbusValue(v) {
     if (v !== null && typeof v === "object" && v.value !== undefined) {
         return v.value;
     }
     return v;
+}
+
+// A Plasma D-Bus reply object carries error info as reply.error.{name,message}
+// (probed against a throwaway service: errorName/errorMessage/message are all
+// undefined on the reply itself).
+function dbusErrorName(r) {
+    if (r && r.error && typeof r.error === "object" && r.error.name) return String(r.error.name);
+    if (r && r.errorName) return String(r.errorName);
+    return "";
+}
+
+function dbusErrorMessage(r) {
+    if (r === null || r === undefined) return "";
+    if (typeof r === "string") return r;
+    if (r.error && typeof r.error === "object" && r.error.message !== undefined) return String(r.error.message);
+    if (typeof r.error === "string") return r.error;
+    if (r.errorMessage) return String(r.errorMessage);
+    if (r.message) return String(r.message);
+    return "";
+}
+
+function isUnknownMethodError(r) {
+    if (dbusErrorName(r) === "org.freedesktop.DBus.Error.UnknownMethod") return true;
+    var msg = dbusErrorMessage(r);
+    return msg.indexOf("UnknownMethod") !== -1 || msg.indexOf("Unknown method") !== -1 ||
+        msg.indexOf("is not a valid method") !== -1;
+}
+
+// Flatten every reply shape the binding is known to produce into a plain array.
+function replyValues(args) {
+    var vals = [];
+    if (args.length > 0 && args[0] !== null && typeof args[0] === "object" && !Array.isArray(args[0])) {
+        var r = args[0];
+        if (r.values && r.values.length !== undefined) {
+            vals = Array.prototype.slice.call(r.values);
+        } else if (r.value !== undefined) {
+            vals = [r.value];
+        }
+    } else if (args.length === 1 && Array.isArray(args[0])) {
+        vals = args[0];
+    } else {
+        vals = args;
+    }
+    var out = [];
+    for (var i = 0; i < vals.length; i++) out.push(unwrapDbusValue(vals[i]));
+    return out;
+}
+
+function resetSessionCaches() {
+    activeContextUuid = "";
+    activeContextGeometry = null;
+    activeContextGeneration = 0;
+    openWindowsList = [];
+    myTokenId = "";
 }
 
 function getActiveContext() {
@@ -73,6 +138,14 @@ function stopSession(callback) {
         if (callback) callback({error: "DBus not initialized"});
         return;
     }
+    // Never send StopSession for a session this widget does not own: the daemon
+    // would end another client's session.
+    if (token === "" && pendingHandshakes <= 0) {
+        isSessionActive = false;
+        resetSessionCaches();
+        if (callback) callback(null);
+        return;
+    }
     dbusBus.asyncCall({
         service: "com.joshuaroman.plasmallm.DesktopDriver",
         path: "/com/joshuaroman/plasmallm/DesktopDriver",
@@ -82,20 +155,158 @@ function stopSession(callback) {
     }, function() {
         token = "";
         isSessionActive = false;
+        resetSessionCaches();
         if (callback) callback(null);
     }, function(err) {
         token = "";
         isSessionActive = false;
+        resetSessionCaches();
         if (callback) callback(err);
     });
 }
 
-function startSession(clientToken, callback) {
+function reasonMessage(reason, detail) {
+    if (reason === "busy") {
+        return "Another client (" + (detail.owner_name || "unknown") + ", PID " +
+            (detail.owner_pid !== undefined ? detail.owner_pid : "unknown") + ") already holds the desktop session.";
+    }
+    if (reason === "rate_limited") {
+        return "Session requests are rate limited" +
+            (detail.retry_after_s !== undefined ? "; try again in " + detail.retry_after_s + " s." : ".");
+    }
+    if (reason === "denied") return "Desktop control was denied.";
+    if (reason === "timeout") return "The authorization request timed out.";
+    if (reason === "portal_failed") return "The screen-capture portal could not be started.";
+    if (reason === "superseded") return "The session request was replaced by a newer one.";
+    if (reason === "stopped") return "The session request was cancelled.";
+    return "Session was not granted (" + reason + ").";
+}
+
+function startSession(clientToken, callback, options) {
     if (!dbusBus) {
         if (callback) callback({error: "DBus not initialized"});
         return;
     }
-    // Perform handshake over DBus
+    pendingHandshakes++;
+    var finished = false;
+    function done(err, tok, authorized) {
+        if (!finished) {
+            finished = true;
+            pendingHandshakes--;
+        }
+        if (callback) callback(err, tok, authorized);
+    }
+    // After a grant, confirm the daemon reports the session active.
+    function confirmActive(r_token) {
+        token = r_token;
+        dbusBus.asyncCall({
+            service: DBUS_SERVICE,
+            path: DBUS_PATH,
+            iface: DBUS_SERVICE,
+            member: "IsSessionActive",
+            arguments: []
+        }, function() {
+            var active = replyValues(Array.prototype.slice.call(arguments))[0];
+            active = (active === true || active === "true");
+            isSessionActive = active;
+            done(null, token, active);
+        }, function(err) {
+            isSessionActive = false;
+            done({error: "IsSessionActive failed: " + dbusErrorMessage(err)});
+        });
+    }
+
+    dbusBus.asyncCall({
+        service: DBUS_SERVICE,
+        path: DBUS_PATH,
+        iface: DBUS_SERVICE,
+        member: "StartSessionEx",
+        arguments: [clientToken || "", !!(options && options.force)],
+        timeout: 90000
+    }, function() {
+        var args = Array.prototype.slice.call(arguments);
+        if (args.length > 0 && args[0] !== null && typeof args[0] === "object" && args[0].isError) {
+            if (isUnknownMethodError(args[0])) {
+                startSessionLegacy(clientToken, done);
+            } else {
+                done({error: "DBus Error: " + dbusErrorMessage(args[0])});
+            }
+            return;
+        }
+        // (accepted, token, reason, detail_json). Index 2 is the reason, not
+        // the token, so this must not share the legacy unpacker.
+        var vals = replyValues(args);
+        if (vals.length < 4) {
+            done({error: "Unexpected StartSessionEx reply. Args: " + JSON.stringify(args)});
+            return;
+        }
+        var accepted = (vals[0] === true || vals[0] === "true");
+        var r_token = vals[1];
+        var reason = typeof vals[2] === "string" ? vals[2] : "";
+        var detail = {};
+        try {
+            var parsed = JSON.parse(vals[3] || "{}");
+            if (parsed !== null && typeof parsed === "object") detail = parsed;
+        } catch (e) {}
+
+        if (accepted && typeof r_token === "string" && r_token.length > 0) {
+            myTokenId = detail.token_id ? String(detail.token_id) : "";
+            confirmActive(r_token);
+        } else {
+            done({error: reasonMessage(reason, detail), reason: reason, detail: detail});
+        }
+    }, function(err) {
+        if (isUnknownMethodError(err)) {
+            startSessionLegacy(clientToken, done);
+        } else {
+            done({error: "DBus Error: " + dbusErrorMessage(err)});
+        }
+    });
+}
+
+function getSessionInfo(callback) {
+    if (!dbusBus) {
+        if (callback) callback(null);
+        return;
+    }
+    dbusBus.asyncCall({
+        service: DBUS_SERVICE,
+        path: DBUS_PATH,
+        iface: DBUS_SERVICE,
+        member: "GetSessionInfo",
+        arguments: []
+    }, function() {
+        var args = Array.prototype.slice.call(arguments);
+        if (args.length > 0 && args[0] !== null && typeof args[0] === "object" && args[0].isError) {
+            if (callback) callback(null);
+            return;
+        }
+        var vals = replyValues(args);
+        if (vals.length < 5) {
+            if (callback) callback(null);
+            return;
+        }
+        if (callback) callback({
+            active: (vals[0] === true || vals[0] === "true"),
+            ownerName: String(vals[1] || ""),
+            ownerPid: Number(vals[2]) || 0,
+            started: Number(vals[3]) || 0,
+            tokenId: String(vals[4] || "")
+        });
+    }, function(err) {
+        // Older daemons have no GetSessionInfo (UnknownMethod); any failure
+        // means the caller should fall back to IsSessionActive.
+        if (callback) callback(null);
+    });
+}
+
+// Pre-StartSessionEx daemons only: StartSession(s) -> (b, s) or (b, s, s).
+function startSessionLegacy(clientToken, callback) {
+    if (!dbusBus) {
+        if (callback) callback({error: "DBus not initialized"});
+        return;
+    }
+    myTokenId = "";
     dbusBus.asyncCall({
         service: "com.joshuaroman.plasmallm.DesktopDriver",
         path: "/com/joshuaroman/plasmallm/DesktopDriver",
@@ -163,23 +374,25 @@ function startSession(clientToken, callback) {
                 if (callback) callback(null, token, active);
             }, function(err) {
                 isSessionActive = false;
-                if (callback) callback({error: "IsSessionActive failed: " + err.message});
+                if (callback) callback({error: "IsSessionActive failed: " + dbusErrorMessage(err)});
             });
         } else {
             if (callback) callback({error: "Session denied or invalid token received. Args: " + JSON.stringify(args)});
         }
     }, function(err) {
-        if (callback) callback({error: "DBus Error: " + err.message});
+        if (callback) callback({error: "DBus Error: " + dbusErrorMessage(err)});
     });
 }
 
+// Every error handed to an executeCommand callback is a plain string; the
+// desktop tools display it directly.
 function executeCommand(method, params, callback) {
     if (!dbusBus) {
-        if (callback) callback({error: "DBus not initialized"});
+        if (callback) callback("DBus not initialized");
         return;
     }
     if (!isSessionActive || token === "") {
-        if (callback) callback({error: "No active desktop automation session. Call plm_StartSession first."});
+        if (callback) callback("No active desktop automation session. Call plm_StartSession first.");
         return;
     }
 
@@ -225,6 +438,12 @@ function executeCommand(method, params, callback) {
                         if (wins !== undefined) {
                             openWindowsList = wins;
                         }
+                        if (json.operating_context_geometry !== undefined) {
+                            activeContextGeometry = json.operating_context_geometry;
+                        }
+                        if (json.operating_context_generation !== undefined) {
+                            activeContextGeneration = json.operating_context_generation;
+                        }
                     }
                     callback(null, json);
                 }
@@ -234,7 +453,7 @@ function executeCommand(method, params, callback) {
             }
         }
     }, function(err) {
-        if (callback) callback({error: "DBus Error: " + err.message});
+        if (callback) callback("DBus Error: " + dbusErrorMessage(err));
     });
 }
 
@@ -243,6 +462,7 @@ function checkDriverSession(callback, keepTokenIfInactive) {
         if (!keepTokenIfInactive) {
             isSessionActive = false;
             token = "";
+            resetSessionCaches();
         }
         if (callback) callback(false);
         return;
@@ -250,6 +470,7 @@ function checkDriverSession(callback, keepTokenIfInactive) {
     if (token === "") {
         if (!keepTokenIfInactive) {
             isSessionActive = false;
+            resetSessionCaches();
         }
         if (callback) callback(false);
         return;
@@ -258,6 +479,31 @@ function checkDriverSession(callback, keepTokenIfInactive) {
         if (callback) callback(false);
         return;
     }
+    // Owner-aware check: IsSessionActive is true while *any* client has a
+    // session, so with a session id from StartSessionEx compare against it.
+    // callback(alive, info) gets the info so callers can name a new owner.
+    if (myTokenId !== "") {
+        getSessionInfo(function(info) {
+            if (info === null) {
+                checkDriverSessionLegacy(callback, keepTokenIfInactive);
+                return;
+            }
+            var alive = info.active && info.tokenId === myTokenId;
+            if (alive) {
+                isSessionActive = true;
+            } else if (!keepTokenIfInactive) {
+                isSessionActive = false;
+                token = "";
+                resetSessionCaches();
+            }
+            if (callback) callback(alive, info);
+        });
+        return;
+    }
+    checkDriverSessionLegacy(callback, keepTokenIfInactive);
+}
+
+function checkDriverSessionLegacy(callback, keepTokenIfInactive) {
     dbusBus.asyncCall({
         service: "com.joshuaroman.plasmallm.DesktopDriver",
         path: "/com/joshuaroman/plasmallm/DesktopDriver",
@@ -273,6 +519,7 @@ function checkDriverSession(callback, keepTokenIfInactive) {
                 if (!keepTokenIfInactive) {
                     isSessionActive = false;
                     token = "";
+                    resetSessionCaches();
                 }
                 if (callback) callback(false);
                 return;
@@ -295,6 +542,7 @@ function checkDriverSession(callback, keepTokenIfInactive) {
             if (!keepTokenIfInactive) {
                 isSessionActive = false;
                 token = "";
+                resetSessionCaches();
             }
         }
         if (callback) callback(isAct);
@@ -302,6 +550,7 @@ function checkDriverSession(callback, keepTokenIfInactive) {
         if (!keepTokenIfInactive) {
             isSessionActive = false;
             token = "";
+            resetSessionCaches();
         }
         if (callback) callback(false);
     });

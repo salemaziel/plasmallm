@@ -96,6 +96,8 @@ function execute(args, context) {
                                        "Y: " + elem.bounds.top_ny + " to " + elem.bounds.bottom_ny + " Center: (" + 
                                        elem.bounds.center_nx + ", " + elem.bounds.center_ny + ")\n";
                 }
+            } else if (result.accessibility_tree_error) {
+                formattedResult += "### Accessibility Tree: Accessibility tree unavailable: " + result.accessibility_tree_error;
             } else {
                 formattedResult += "### Accessibility Tree: No interactive elements detected.";
             }

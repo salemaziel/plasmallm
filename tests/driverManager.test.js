@@ -140,9 +140,44 @@ console.log('\nlegacy fallback');
 }
 {
   const D = fresh();
-  D.init(mkBus({ StartSessionEx: () => ({ err: dbusErr('org.freedesktop.DBus.Error.NoReply', 'Did not receive a reply') }) }));
+  const bus = mkBus({ StartSessionEx: () => ({ err: dbusErr('org.freedesktop.DBus.Error.AccessDenied', 'Rejected send message') }) });
+  D.init(bus);
   const r = start(D, 'c');
-  eq('other D-Bus errors do not fall back', /Did not receive a reply/.test(r.err.error), true);
+  eq('other D-Bus errors do not fall back or retry', [/Rejected send message/.test(r.err.error), bus.members()], [true, ['StartSessionEx']]);
+}
+
+console.log('\nNoReply (binding ignores timeout; 25 s default)');
+const NOREPLY = dbusErr('org.freedesktop.DBus.Error.NoReply', 'Did not receive a reply. Possible causes include: ...');
+{
+  const D = fresh();
+  let n = 0;
+  const bus = mkBus({
+    StartSessionEx: () => (++n < 3 ? { err: NOREPLY } : { ok: ex(true, 'late', 'granted', { token_id: 'idL' }) }),
+    IsSessionActive: () => ({ ok: ok(true) }),
+  });
+  D.init(bus);
+  const r = start(D, 'c');
+  eq('StartSessionEx re-sent after NoReply until it replies', [r.err, r.tok, n], [null, 'late', 3]);
+}
+{
+  const D = fresh();
+  const bus = mkBus({ StartSessionEx: () => ({ ok: NOREPLY }) });
+  D.init(bus);
+  const r = start(D, 'c');
+  eq('gives up after 3 retries (4 calls) with the NoReply error',
+    [/Did not receive a reply/.test(r.err.error), bus.members().length], [true, 4]);
+}
+{
+  const D = fresh();
+  let n = 0;
+  const bus = mkBus({
+    StartSession: () => (++n < 2 ? { err: NOREPLY } : { ok: ok(true, w('legacyLate')) }),
+    IsSessionActive: () => ({ ok: ok(false) }),
+  });
+  D.init(bus);
+  const r = start(D, 'c');
+  eq('legacy StartSession re-sent after NoReply; pending token comes back',
+    [r.err, r.tok, r.auth, n], [null, 'legacyLate', false, 2]);
 }
 
 console.log('\nGetSessionInfo');

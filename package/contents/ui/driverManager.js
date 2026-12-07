@@ -58,6 +58,19 @@ function isUnknownMethodError(r) {
         msg.indexOf("is not a valid method") !== -1;
 }
 
+// The Plasma D-Bus binding's DBusMessage has no timeout field, so every call
+// uses Qt's default 25 s timeout and the `timeout` keys below are ignored.
+// StartSession* replies only after consent and portal setup, which can take
+// longer, so a NoReply is re-sent: the daemon attaches a repeat call from the
+// same process to the request already in progress.
+var START_NO_REPLY_RETRIES = 3;
+
+function isNoReplyError(r) {
+    if (dbusErrorName(r) === "org.freedesktop.DBus.Error.NoReply") return true;
+    var msg = dbusErrorMessage(r);
+    return msg.indexOf("Did not receive a reply") !== -1 || msg.indexOf("NoReply") !== -1;
+}
+
 // Flatten every reply shape the binding is known to produce into a plain array.
 function replyValues(args) {
     var vals = [];
@@ -219,6 +232,9 @@ function startSession(clientToken, callback, options) {
         });
     }
 
+    attemptEx(START_NO_REPLY_RETRIES);
+
+    function attemptEx(retriesLeft) {
     dbusBus.asyncCall({
         service: DBUS_SERVICE,
         path: DBUS_PATH,
@@ -231,6 +247,8 @@ function startSession(clientToken, callback, options) {
         if (args.length > 0 && args[0] !== null && typeof args[0] === "object" && args[0].isError) {
             if (isUnknownMethodError(args[0])) {
                 startSessionLegacy(clientToken, done);
+            } else if (isNoReplyError(args[0]) && retriesLeft > 0) {
+                attemptEx(retriesLeft - 1);
             } else {
                 done({error: "DBus Error: " + dbusErrorMessage(args[0])});
             }
@@ -261,10 +279,13 @@ function startSession(clientToken, callback, options) {
     }, function(err) {
         if (isUnknownMethodError(err)) {
             startSessionLegacy(clientToken, done);
+        } else if (isNoReplyError(err) && retriesLeft > 0) {
+            attemptEx(retriesLeft - 1);
         } else {
             done({error: "DBus Error: " + dbusErrorMessage(err)});
         }
     });
+    }
 }
 
 function getSessionInfo(callback) {
@@ -302,11 +323,12 @@ function getSessionInfo(callback) {
 }
 
 // Pre-StartSessionEx daemons only: StartSession(s) -> (b, s) or (b, s, s).
-function startSessionLegacy(clientToken, callback) {
+function startSessionLegacy(clientToken, callback, retriesLeft) {
     if (!dbusBus) {
         if (callback) callback({error: "DBus not initialized"});
         return;
     }
+    if (retriesLeft === undefined) retriesLeft = START_NO_REPLY_RETRIES;
     myTokenId = "";
     dbusBus.asyncCall({
         service: "com.joshuaroman.plasmallm.DesktopDriver",
@@ -323,7 +345,11 @@ function startSessionLegacy(clientToken, callback) {
         if (args.length > 0 && args[0] !== null && typeof args[0] === 'object') {
             var replyObj = args[0];
             if (replyObj.isError) {
-                if (callback) callback({error: "DBus Error: " + replyObj.error.message});
+                if (isNoReplyError(replyObj) && retriesLeft > 0) {
+                    startSessionLegacy(clientToken, callback, retriesLeft - 1);
+                    return;
+                }
+                if (callback) callback({error: "DBus Error: " + dbusErrorMessage(replyObj)});
                 return;
             }
             if (replyObj.values && replyObj.values.length >= 3) {
@@ -381,6 +407,10 @@ function startSessionLegacy(clientToken, callback) {
             if (callback) callback({error: "Session denied or invalid token received. Args: " + JSON.stringify(args)});
         }
     }, function(err) {
+        if (isNoReplyError(err) && retriesLeft > 0) {
+            startSessionLegacy(clientToken, callback, retriesLeft - 1);
+            return;
+        }
         if (callback) callback({error: "DBus Error: " + dbusErrorMessage(err)});
     });
 }

@@ -19,7 +19,6 @@ import "wallet.js" as Wallet
 import "walletCore.js" as WalletCore
 import "stt.js" as Stt
 import "voiceProfiles.js" as VoiceProfiles
-import "utils.js" as Utils
 import "profiles.js" as Profiles
 import "usage.js" as Usage
 
@@ -80,10 +79,6 @@ BaseConfigPage {
     // Offers and the "Use it" suggestion the user chose to keep away from.
     readonly property var setupDeclinedIds: setupDeclinedOffers.map(function(o) { return o.id; })
         .concat(setupCur && setupCur.useBinary && setupCur.useBinary.declined ? [setupCur.useBinary.id] : [])
-    // OpenRouter attribution applies to STT only through the HTTP
-    // transcriptions adapter; whisper_cli is local and never attributes.
-    readonly property bool sttOpenRouterSelected: (cfg_sttBackend || "openai_transcriptions") === "openai_transcriptions" &&
-        Utils.isOpenRouterProvider(cfg_sttProviderName, cfg_sttApiEndpoint)
 
     P5Support.DataSource {
         id: whisperCacheCheck
@@ -1101,15 +1096,17 @@ BaseConfigPage {
             onEditingFinished: {
                 if (!_initialized) return;
                 // Custom typing: mark provider Custom if URL no longer matches a preset
+                var ep = WalletCore.normalizeEndpointForMatch(cfg_sttApiEndpoint);
                 var matched = false;
                 for (var i = 0; i < sttPresets.length; i++) {
-                    if (sttPresets[i].url && sttPresets[i].url === cfg_sttApiEndpoint) {
+                    var presetUrl = WalletCore.normalizeEndpointForMatch(sttPresets[i].url);
+                    if (presetUrl && presetUrl === ep) {
                         cfg_sttProviderName = sttPresets[i].name;
                         matched = true;
                         break;
                     }
                 }
-                if (!matched && cfg_sttApiEndpoint.length > 0)
+                if (!matched && ep.length > 0)
                     cfg_sttProviderName = "Custom";
                 syncProviderCombo();
                 loadWalletKey();
@@ -1396,33 +1393,6 @@ BaseConfigPage {
                 if (!_initialized) return;
                 cfg_sttCliFp16 = checked;
             }
-        }
-
-        // Shares cfg_openrouterAttribution with the General tab: OpenRouter
-        // STT transcriptions carry the same app-attribution headers as chat.
-        QQC2.CheckBox {
-            id: sttAttributionCheck
-            visible: sttOpenRouterSelected
-            Kirigami.FormData.label: i18n("OpenRouter:")
-            text: i18n("Enable OpenRouter attribution")
-            checked: cfg_openrouterAttribution
-            onCheckedChanged: {
-                if (!_initialized) return;
-                cfg_openrouterAttribution = checked;
-            }
-            QQC2.ToolTip.text: i18n("OpenRouter usage is credited to PlasmaLLM in its public app rankings while requests include only the app name and URL. Uncheck to stop sending these headers.")
-            QQC2.ToolTip.delay: 500
-            QQC2.ToolTip.visible: hovered
-        }
-
-        QQC2.Label {
-            visible: sttOpenRouterSelected
-            Layout.fillWidth: true
-            Layout.maximumWidth: textMaxWidth
-            text: i18n("OpenRouter attribution lets OpenRouter see that you used PlasmaLLM to access their API. Nothing about your conversations is shared.")
-            wrapMode: Text.WordWrap
-            opacity: 0.7
-            font: Kirigami.Theme.smallFont
         }
 
         QQC2.SpinBox {

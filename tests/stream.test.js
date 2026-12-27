@@ -33,7 +33,8 @@ const UtilsStub = {
   uuidv4: () => "00000000-0000-0000-0000-000000000000",
   isOpenRouterProvider: () => false,
   isOpenRouterEndpoint: () => false,
-  applyOpenRouterAttribution: () => {},
+  isCommandCodeProvider: () => false,
+  applyAppAttribution: () => {},
 };
 const Chat = load('adapters/openai_chat.js', ['ToolManager', 'ToolCallNormalizer', 'Utils'],
   [ToolManagerStub, Normalizer, UtilsStub], 'sendStreaming,parseSSEChunks');

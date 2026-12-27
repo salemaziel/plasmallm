@@ -162,7 +162,7 @@ FakeXHR.DONE = 4;
 const i18n = (str, ...args) => args.reduce((acc, v, i) => acc.replace('%' + (i + 1), v), str);
 const quiet = { warn() {}, error() {}, log() {} };
 const Normalizer = { normalizeToolCalls: c => ({ calls: c, notes: [] }), logNotes() {} };
-const UtilsStub = { isOpenRouterProvider: () => false, applyOpenRouterAttribution() {}, uuidv4: () => 'u' };
+const UtilsStub = { isOpenRouterProvider: () => false, isCommandCodeProvider: () => false, applyAppAttribution() {}, uuidv4: () => 'u' };
 
 function loadAdapter(file, names, vals) {
   const src = fs.readFileSync(base + file, 'utf8')

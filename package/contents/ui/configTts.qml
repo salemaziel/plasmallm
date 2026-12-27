@@ -35,9 +35,11 @@ BaseConfigPage {
     property bool walletAvailable: false
     property bool walletKeyDirty: false
     property string lastKeySlot: ""
+    property string loadedKeySlot: ""
     property int _ttsKeyGen: 0
     property bool testInProgress: false
     property string testStatusText: ""
+    property bool _endpointDirty: false
 
     readonly property var ttsPresets: Tts.providerPresets(cfg_ttsBackend)
     readonly property var ttsBackends: Tts.backendChoices()
@@ -538,11 +540,6 @@ BaseConfigPage {
         return WalletCore.parseFallbackMap(cfg_apiKeysFallback);
     }
 
-    function fallbackKeyFor(slot) {
-        return WalletCore.lookupFallback(readFallbackMap(),
-            [slot].concat(Api.ttsLegacyKeySlots(cfg_ttsProviderName, cfg_ttsApiEndpoint)), "");
-    }
-
     function writeFallbackKey(slot, key) {
         cfg_apiKeysFallback = WalletCore.stringifyFallbackMap(
             WalletCore.putFallback(readFallbackMap(), slot, key));
@@ -550,39 +547,53 @@ BaseConfigPage {
 
     function loadWalletKey() {
         var myGen = ++_ttsKeyGen;
-        var slot = currentTtsSlot();
+        var provider = cfg_ttsProviderName || "";
+        var endpoint = cfg_ttsApiEndpoint || "";
+        var slot = Api.ttsKeySlot(provider, endpoint);
+        var legacySlots = Api.ttsLegacyKeySlots(provider, endpoint);
+        var slotChanged = (slot !== loadedKeySlot);
         lastKeySlot = slot;
         walletKeyLoaded = false;
+        if (slotChanged) {
+            loadedKeySlot = "";
+            walletApiKey = "";
+            walletKeyDirty = false;
+            if (apiKeyField)
+                apiKeyField.text = "";
+        }
 
         function applyKey(key, sourceMsg) {
             if (myGen !== _ttsKeyGen || slot !== currentTtsSlot())
                 return;
             walletApiKey = key || "";
-            walletKeyLoaded = true;
+            loadedKeySlot = slot;
             if (apiKeyField)
                 apiKeyField.text = walletApiKey;
             walletKeyDirty = false;
+            walletKeyLoaded = true;
             if (sourceMsg) {
                 keyStatusLabel.text = sourceMsg;
                 keyStatusLabel.visible = true;
             }
         }
 
-        Wallet.readKey(DBus, slot, Api.ttsLegacyKeySlots(cfg_ttsProviderName, cfg_ttsApiEndpoint),
+        Wallet.readKey(DBus, slot, legacySlots,
             readFallbackMap(), "",
             function(res) {
                 if (myGen !== _ttsKeyGen || slot !== currentTtsSlot())
                     return;
                 walletAvailable = !!(res && res.available);
-                var key = (res && res.key) ? res.key : fallbackKeyFor(slot);
+                var key = (res && res.key)
+                    ? res.key
+                    : WalletCore.lookupFallback(readFallbackMap(), [slot].concat(legacySlots), "");
                 if (key && key.length > 0) {
                     applyKey(key);
                     return;
                 }
 
                 // If no key saved for TTS, automatically reuse existing key from STT
-                var sttSlot = Api.sttKeySlot(cfg_ttsProviderName, cfg_ttsApiEndpoint);
-                Wallet.readKey(DBus, sttSlot, Api.sttLegacyKeySlots(cfg_ttsProviderName, cfg_ttsApiEndpoint),
+                var sttSlot = Api.sttKeySlot(provider, endpoint);
+                Wallet.readKey(DBus, sttSlot, Api.sttLegacyKeySlots(provider, endpoint),
                     readFallbackMap(), "",
                     function(sttRes) {
                         if (myGen !== _ttsKeyGen || slot !== currentTtsSlot())
@@ -608,7 +619,7 @@ BaseConfigPage {
                         function checkNextProfile(idx) {
                             if (idx >= checkList.length) {
                                 // Final check: single-slot fallback cfg_apiKey
-                                if (cfg_apiKey && cfg_apiKey.length > 0 && cfg_ttsProviderName === "OpenRouter") {
+                                if (cfg_apiKey && cfg_apiKey.length > 0 && provider === "OpenRouter") {
                                     applyKey(cfg_apiKey, i18n("Reused API key from General settings."));
                                     Wallet.writeKey(DBus, slot, cfg_apiKey, function() {});
                                 } else {
@@ -617,8 +628,8 @@ BaseConfigPage {
                                 return;
                             }
                             var p = checkList[idx];
-                            var matches = (p.providerName && p.providerName.toLowerCase() === (cfg_ttsProviderName || "").toLowerCase())
-                                || (p.apiEndpoint && WalletCore.normalizeEndpoint(p.apiEndpoint) === WalletCore.normalizeEndpoint(cfg_ttsApiEndpoint));
+                            var matches = (p.providerName && p.providerName.toLowerCase() === provider.toLowerCase())
+                                || (p.apiEndpoint && WalletCore.normalizeEndpoint(p.apiEndpoint) === WalletCore.normalizeEndpoint(endpoint));
                             if (matches) {
                                 var cSlot = Api.chatKeySlot(p.id, p.apiType || "openai", p.providerName || "", p.apiEndpoint || "", null);
                                 Wallet.readKey(DBus, cSlot, Api.legacyKeySlots(p.id, p.apiType || "openai", p.providerName || "", p.apiEndpoint || "", null),
@@ -647,8 +658,22 @@ BaseConfigPage {
     }
 
     function saveWalletKey() {
+        var hadDirtyEndpoint = isEndpointBackend && _endpointDirty;
+        if (hadDirtyEndpoint) {
+            _endpointDirty = false;
+            syncProviderFromEndpoint();
+        }
         var slot = currentTtsSlot();
+        // Never write a previous slot's key into a newly switched slot before
+        // that slot has finished loading.
+        if (!walletKeyLoaded || loadedKeySlot !== slot) {
+            if (hadDirtyEndpoint || slot !== lastKeySlot)
+                loadWalletKey();
+            return;
+        }
         var key = apiKeyField ? apiKeyField.text.replace(/^\s+|\s+$/g, "") : "";
+        lastKeySlot = slot;
+        loadedKeySlot = slot;
         walletApiKey = key;
         walletKeyDirty = false;
 
@@ -691,6 +716,39 @@ BaseConfigPage {
         }
         if (providerCombo && providerCombo.currentIndex !== idx)
             providerCombo.currentIndex = idx;
+    }
+
+    function providerNameForEndpoint(url) {
+        var ep = WalletCore.normalizeEndpointForMatch(url);
+        for (var i = 0; i < ttsPresets.length; i++) {
+            var presetUrl = WalletCore.normalizeEndpointForMatch(ttsPresets[i].url);
+            if (presetUrl && presetUrl === ep)
+                return ttsPresets[i].name;
+        }
+        return ep.length > 0 ? "Custom" : (cfg_ttsProviderName || "");
+    }
+
+    function syncProviderFromEndpoint() {
+        var nextName = providerNameForEndpoint(cfg_ttsApiEndpoint);
+        if (nextName !== (cfg_ttsProviderName || ""))
+            cfg_ttsProviderName = nextName;
+        syncProviderCombo();
+    }
+
+    // Resolve effective provider and API key for Fetch/Test without mutating
+    // cfg_ttsProviderName or clearing _endpointDirty before onEditingFinished
+    // reloads the KWallet slot. Only sends a key once the target slot is
+    // loaded so a previous provider's key can never leak to a new endpoint.
+    function effectiveTtsRequestCredentials() {
+        var provider = (isEndpointBackend && _endpointDirty)
+            ? providerNameForEndpoint(cfg_ttsApiEndpoint)
+            : (cfg_ttsProviderName || "");
+        var slot = Api.ttsKeySlot(provider, cfg_ttsApiEndpoint);
+        var keyMatchesSlot = walletKeyLoaded && loadedKeySlot === slot;
+        var key = keyMatchesSlot
+            ? ((walletKeyDirty && apiKeyField) ? apiKeyField.text : walletApiKey)
+            : "";
+        return { providerName: provider, apiKey: key || "" };
     }
 
     function syncModelCombo() {
@@ -772,9 +830,12 @@ BaseConfigPage {
         fetchInProgress = true;
         modelStatusLabel.text = i18n("Fetching TTS models…");
         modelStatusLabel.visible = true;
-        var key = walletApiKey || (apiKeyField ? apiKeyField.text : "") || "";
+        var creds = effectiveTtsRequestCredentials();
         var startedGen = _voiceGen;
-        Tts.fetchModels(endpoint, key, cfg_ttsBackend || "openai_speech", function(err, models, voices, prices, reported) {
+        Tts.fetchModels(endpoint, creds.apiKey, cfg_ttsBackend || "openai_speech", {
+            providerName: creds.providerName,
+            attribution: rootItem.effectiveActiveAttribution()
+        }, function(err, models, voices, prices, reported) {
             // A voice profile was put on the page while this was loading: the
             // list is for the old profile's endpoint, so it is dropped.
             if (startedGen !== _voiceGen)
@@ -813,6 +874,7 @@ BaseConfigPage {
 
     function applyProviderPreset(index) {
         if (index < 0 || index >= ttsPresets.length) return;
+        _endpointDirty = false;
         var p = ttsPresets[index];
         // Leaving a preset remembers what was entered; coming back to it gets
         // that back. A preset not visited yet, or Custom with nothing entered,
@@ -831,6 +893,8 @@ BaseConfigPage {
         cfg_ttsProviderName = p.name;
         if (restored) {
             cfg_ttsApiEndpoint = memo.endpoint;
+            if (endpointField)
+                endpointField.text = cfg_ttsApiEndpoint || "";
             // Keep the voice after the model: setting the model runs
             // onCfg_ttsModelNameChanged, which re-syncs the voice and may
             // overwrite it, so the saved voice has to be written last.
@@ -850,6 +914,8 @@ BaseConfigPage {
                 }
             } else if (p.url && p.url.length > 0)
                 cfg_ttsApiEndpoint = p.url;
+            if (endpointField)
+                endpointField.text = cfg_ttsApiEndpoint || "";
             if (p.model && p.model.length > 0)
                 cfg_ttsModelName = p.model;
             if (p.voice && p.voice.length > 0)
@@ -881,6 +947,12 @@ BaseConfigPage {
 
     function applyBackend(index) {
         if (index < 0 || index >= ttsBackends.length) return;
+        if (isEndpointBackend && _endpointDirty) {
+            _endpointDirty = false;
+            syncProviderFromEndpoint();
+        } else {
+            _endpointDirty = false;
+        }
         cfg_ttsBackend = ttsBackends[index].id;
         if (cfg_ttsBackend === "kokoro_local") {
             runKokoroProbe();
@@ -968,11 +1040,12 @@ BaseConfigPage {
         testInProgress = true;
         var sample = i18n("Hello! Text to speech is working in PlasmaLLM.");
         var prepared = Tts.prepareTextForSpeech(sample, cfg_ttsStyleHint);
+        var creds = effectiveTtsRequestCredentials();
 
         var configObj = {
             ttsEnabled: true,
             ttsBackend: cfg_ttsBackend || "spd_say",
-            ttsProviderName: cfg_ttsProviderName || "",
+            ttsProviderName: creds.providerName,
             ttsApiEndpoint: cfg_ttsApiEndpoint || "",
             ttsModelName: cfg_ttsModelName || "",
             ttsVoice: cfg_ttsVoice || "",
@@ -994,12 +1067,11 @@ BaseConfigPage {
             ttsStyleHint: cfg_ttsStyleHint || ""
         };
 
-        var key = apiKeyField ? apiKeyField.text : walletApiKey;
-
         Tts.speak({
             config: configObj,
             text: sample,
-            apiKey: key,
+            apiKey: creds.apiKey,
+            attribution: rootItem.effectiveActiveAttribution(),
             runCommand: function(cmd, cb) {
                 configPage._testCallbacks[String(cmd)] = cb;
                 ttsTestRunner.connectSource(String(cmd));
@@ -1116,7 +1188,9 @@ BaseConfigPage {
     onCfg_ttsKokoroMixesChanged: if (_initialized) syncKokoroVoiceCombo()
     onCfg_ttsProviderNameChanged: if (_initialized && !_applyingVoiceProfile) syncProviderCombo()
     onCfg_ttsApiEndpointChanged: {
-        if (!_initialized || _applyingVoiceProfile) return;
+        if (!_initialized || _applyingVoiceProfile || _endpointDirty) return;
+        if (endpointField && endpointField.text !== (cfg_ttsApiEndpoint || ""))
+            endpointField.text = cfg_ttsApiEndpoint || "";
         var slot = currentTtsSlot();
         if (slot !== lastKeySlot)
             loadWalletKey();
@@ -1396,13 +1470,19 @@ BaseConfigPage {
             Layout.fillWidth: true
             Layout.maximumWidth: Kirigami.Units.gridUnit * 22
             text: cfg_ttsApiEndpoint || ""
-            onTextChanged: {
+            onTextEdited: {
                 if (!_initialized) return;
+                _endpointDirty = true;
                 cfg_ttsApiEndpoint = text;
             }
             // A new endpoint means a new model list; fetch it once editing ends.
             onEditingFinished: {
                 if (!_initialized) return;
+                if (_endpointDirty) {
+                    _endpointDirty = false;
+                    syncProviderFromEndpoint();
+                    loadWalletKey();
+                }
                 loadModelCache();
                 if (cacheEndpoint().length > 0 && !voiceCacheMatchesEndpoint())
                     fetchModels();

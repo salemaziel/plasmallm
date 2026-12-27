@@ -139,9 +139,23 @@ function buildCommand(opts) {
     var retries = Math.floor(Number(opts.retries));
     retries = (isFinite(retries) && retries > 0) ? Math.min(retries, 30) : 0;
 
+    var attrFlags = "";
+    var attrHeaders = Utils.attributionHeadersFor(
+        { attribution: opts.attribution, providerName: opts.providerName },
+        endpoint
+    );
+    if (attrHeaders) {
+        for (var hk in attrHeaders) {
+            if (Object.prototype.hasOwnProperty.call(attrHeaders, hk) && attrHeaders[hk] !== undefined && attrHeaders[hk] !== null) {
+                attrFlags += " -H " + shellQuote(hk + ": " + String(attrHeaders[hk]));
+            }
+        }
+    }
+
     var curlCall = "CODE=$(curl -s -X POST " + shellQuote(url)
         + " -H 'Content-Type: application/json'"
         + (apiKey.length ? (" -H 'Authorization: Bearer " + apiKey.replace(/'/g, "'\\''") + "'") : "")
+        + attrFlags
         + " -d @" + shellQuote(jsonFile)
         + " -o " + shellQuote(audioFile)
         + " -w '%{http_code}')";
@@ -268,6 +282,8 @@ function isSpeechModel(entry, id) {
  * list for the whole server. The voices map is keyed by model id, with "*"
  * holding the server-wide list.
  *
+ * Accepts either (endpoint, apiKey, callback) or (endpoint, apiKey, opts, callback).
+ *
  * @param {string} endpoint
  * @param {string} apiKey
  * The model list is what the endpoint reports; the built-in defaults are
@@ -277,9 +293,14 @@ function isSpeechModel(entry, id) {
  * `reported` (5th callback argument) is true when the models came from the
  * endpoint and false when the built-in defaults were substituted.
  *
- * @param {function} callback function(err, models, voices, prices, reported)
+ * @param {object|function} [opts]
+ * @param {function} [callback] function(err, models, voices, prices, reported)
  */
-function fetchModels(endpoint, apiKey, callback) {
+function fetchModels(endpoint, apiKey, opts, callback) {
+    if (typeof opts === "function") {
+        callback = opts;
+        opts = null;
+    }
     callback = callback || function() {};
     var base = Utils.withScheme(trimStr(endpoint)).replace(/\/+$/, "");
     if (!base.length) {
@@ -295,6 +316,7 @@ function fetchModels(endpoint, apiKey, callback) {
         if (k.length > 0) {
             xhr.setRequestHeader("Authorization", "Bearer " + k);
         }
+        Utils.applyAppAttribution(xhr, opts, base);
     }
 
     function getJson(url, done) {

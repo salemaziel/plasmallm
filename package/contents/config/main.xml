@@ -64,8 +64,12 @@
       <label>Route OpenAI-compatible requests through /v1/responses instead of /v1/chat/completions</label>
       <default>false</default>
     </entry>
+    <entry name="appAttribution" type="Bool">
+      <label>Send app-attribution headers (app name and URL only) with requests to supported providers (OpenRouter, TrustedRouter, Poe, AITunnel, Cerebras, Cohere, Exa) across chat, web search, STT, and TTS</label>
+      <default>true</default>
+    </entry>
     <entry name="openrouterAttribution" type="Bool">
-      <label>Send app-attribution headers (app name and URL only) with OpenRouter requests so usage is credited to PlasmaLLM</label>
+      <label>Deprecated: legacy OpenRouter attribution setting, migrated into per-profile appAttribution</label>
       <default>true</default>
     </entry>
     <entry name="geminiApiVariant" type="String">
@@ -751,6 +755,10 @@ General-purpose assistant. Keep responses short (~1 paragraph) unless more detai
     <entry name="skillsRescan" type="Int">
       <label>Internal: bump to request a skill directory rescan</label>
       <default>0</default>
+    </entry>
+    <entry name="runCommandUsePty" type="Bool">
+      <label>Run commands in a PTY</label>
+      <default>true</default>
     </entry>
     <entry name="useSessionMultiplexer" type="Bool">
       <label>Run commands inside a persistent session</label>

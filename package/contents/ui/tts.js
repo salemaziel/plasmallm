@@ -208,13 +208,20 @@ function defaultKnownModels(backendId) {
     ];
 }
 
-function fetchModels(endpoint, apiKey, backendId, callback) {
+function fetchModels(endpoint, apiKey, backendId, opts, callback) {
+    if (typeof opts === "function") {
+        callback = opts;
+        opts = null;
+    }
     var adapter = TtsAdapters.get(backendId || "openai_speech");
     if (!adapter || typeof adapter.fetchModels !== "function") {
-        callback(_i18n("TTS backend does not support model listing"), null);
+        if (callback) callback(_i18n("TTS backend does not support model listing"), null);
         return;
     }
-    adapter.fetchModels(endpoint, apiKey, callback);
+    if (adapter.fetchModels.length >= 4)
+        adapter.fetchModels(endpoint, apiKey, opts, callback);
+    else
+        adapter.fetchModels(endpoint, apiKey, callback);
 }
 
 /**
@@ -381,11 +388,12 @@ function buildStopCommand(backendId) {
  */
 // styleHint: per-chunk override of conn.styleHint (streamed speech); it
 // becomes styleDirection for backends that take spoken directions.
-function buildSpeechCommand(adapter, conn, preparedText, apiKey, styleHint) {
+function buildSpeechCommand(adapter, conn, preparedText, apiKey, styleHint, attribution) {
     return adapter.buildCommand({
         text: preparedText,
         endpoint: conn.endpoint,
         apiKey: apiKey || "",
+        attribution: attribution,
         model: conn.model,
         voice: conn.voice,
         styleDirection: naturalStyleDirection(
@@ -675,7 +683,7 @@ function createSpeechQueue(opts) {
                 return;
             var cmd;
             try {
-                cmd = buildSpeechCommand(adapter, conn, prepared, opts.apiKey, styleHint);
+                cmd = buildSpeechCommand(adapter, conn, prepared, opts.apiKey, styleHint, opts.attribution);
             } catch (buildErr) {
                 end(buildErr.message || String(buildErr));
                 return;
@@ -759,7 +767,7 @@ function speak(opts) {
 
     var cmd;
     try {
-        cmd = buildSpeechCommand(adapter, conn, preparedText, opts.apiKey);
+        cmd = buildSpeechCommand(adapter, conn, preparedText, opts.apiKey, undefined, opts.attribution);
     } catch (buildErr) {
         notifyReady();
         callback(buildErr.message || String(buildErr), null);

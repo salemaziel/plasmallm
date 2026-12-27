@@ -36,7 +36,8 @@ const UtilsStub = {
   uuidv4: () => "00000000-0000-0000-0000-000000000000",
   isOpenRouterProvider: () => false,
   isOpenRouterEndpoint: () => false,
-  applyOpenRouterAttribution: () => {},
+  isCommandCodeProvider: () => false,
+  applyAppAttribution: () => {},
 };
 const Resp = load('adapters/openai_responses.js', ['ToolManager', 'ToolCallNormalizer', 'Utils'],
   [{ getEnabledToolsMetadata: () => [] }, Normalizer, UtilsStub], 'sendStreaming,buildTools,translateMessages');
